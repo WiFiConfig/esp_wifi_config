@@ -61,10 +61,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Documentation
 
-- The `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help now states that the
-  ESP-IDF console must not use the Improv Serial UART (disable it with
-  `CONFIG_ESP_CONSOLE_NONE`, or move it to USB-Serial-JTAG or another UART).
-  A source comment already cited this help text, but the help never said it.
+- The `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help now explains how to run
+  Improv Serial alongside the ESP-IDF console, which shares UART0 by default.
+  With the default console, log output corrupts Improv frames and heavy logging
+  can stall replies. Either disable the console (`CONFIG_ESP_CONSOLE_NONE`) or
+  move it to USB-Serial-JTAG or another UART, or keep it and call
+  `uart_vfs_dev_use_driver()` after `wifi_cfg_init()` so console output goes
+  through the UART driver. A source comment cited this help text, which
+  previously said nothing about the console.
 
 ## [0.4.1] — 2026-09-19 - BLE credential persistence
 

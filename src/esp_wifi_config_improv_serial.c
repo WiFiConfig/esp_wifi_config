@@ -324,13 +324,15 @@ esp_err_t wifi_cfg_improv_serial_init(void)
          * which is why this omission stayed invisible.
          *
          * It is invisible in the worst possible place. Improv Serial frames
-         * binary packets, so the console MUST NOT use its UART — either
-         * CONFIG_ESP_CONSOLE_NONE or the console moved to USB-Serial-JTAG or
-         * another UART, as the WIFI_CFG_ENABLE_IMPROV_SERIAL Kconfig help
-         * says — or log text corrupts the stream. That is precisely the case
-         * with nothing left to configure the pins — so the transport was mute
-         * in the only configuration it is correct to run it in, while logging
-         * that it had initialised and started.
+         * binary packets, so the console must not write to its UART directly
+         * — CONFIG_ESP_CONSOLE_NONE, or the console moved to USB-Serial-JTAG
+         * or another UART, as the WIFI_CFG_ENABLE_IMPROV_SERIAL Kconfig help
+         * says — or log text corrupts the stream. (The help's other option,
+         * console output routed through this driver, keeps UART0 as the
+         * console and its pins muxed.) Moving the console away is precisely
+         * the case with nothing left to configure the pins — so the transport
+         * was mute in the recommended configuration, while logging that it
+         * had initialised and started.
          *
          * Only UART0's IOMUX defaults are applied. On several targets the
          * defaults for UART1/UART2 land on the SPI flash bus (ESP32: U1TXD is
