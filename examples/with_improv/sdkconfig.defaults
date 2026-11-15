@@ -20,6 +20,9 @@ CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y
 # CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
 # CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM=0
 # CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD=115200
+# The console must not share the Improv Serial UART, or log output corrupts
+# its frames. Move it to USB-Serial-JTAG (or set CONFIG_ESP_CONSOLE_NONE=y):
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
 
 # Move WiFi RX/TX IRAM functions to flash to free IRAM
 CONFIG_ESP_WIFI_IRAM_OPT=n

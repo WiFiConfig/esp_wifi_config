@@ -243,6 +243,13 @@ menu "WiFi Config"
                 output via esp_console while Improv Serial frames binary
                 bytes on the same stream), so only one can be active.
 
+                The ESP-IDF console must not use the Improv Serial UART
+                (WIFI_CFG_IMPROV_SERIAL_UART_NUM): log output on the same
+                UART corrupts the binary frames. Either disable the console
+                (CONFIG_ESP_CONSOLE_NONE) or move it elsewhere, e.g. to
+                USB-Serial-JTAG (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG) or to a
+                different UART.
+
         config WIFI_CFG_IMPROV_SERIAL_UART_NUM
             int "Improv Serial UART port number"
             default 0

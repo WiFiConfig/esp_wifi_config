@@ -324,9 +324,10 @@ esp_err_t wifi_cfg_improv_serial_init(void)
          * which is why this omission stayed invisible.
          *
          * It is invisible in the worst possible place. Improv Serial frames
-         * binary packets, so the console MUST be disabled on its UART
-         * (CONFIG_ESP_CONSOLE_NONE, as this component's own Kconfig help
-         * says) or log text corrupts the stream. That is precisely the case
+         * binary packets, so the console MUST NOT use its UART — either
+         * CONFIG_ESP_CONSOLE_NONE or the console moved to USB-Serial-JTAG or
+         * another UART, as the WIFI_CFG_ENABLE_IMPROV_SERIAL Kconfig help
+         * says — or log text corrupts the stream. That is precisely the case
          * with nothing left to configure the pins — so the transport was mute
          * in the only configuration it is correct to run it in, while logging
          * that it had initialised and started.

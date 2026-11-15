@@ -59,6 +59,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   could arrive during the next scan and end that request's wait early. A
   timed-out scan is now stopped.
 
+### Documentation
+
+- The `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help now states that the
+  ESP-IDF console must not use the Improv Serial UART (disable it with
+  `CONFIG_ESP_CONSOLE_NONE`, or move it to USB-Serial-JTAG or another UART).
+  A source comment already cited this help text, but the help never said it.
+
 ## [0.4.1] — 2026-09-19 - BLE credential persistence
 
 ### Fixed
