@@ -15,6 +15,7 @@
 
 #include "esp_wifi_config_improv.h"
 #include "esp_wifi_config_priv.h"
+#include "esp_wifi_config_redirect_url.h"
 #include "esp_log.h"
 #include "esp_chip_info.h"
 #include <string.h>
@@ -155,11 +156,14 @@ static void send_rpc_result(uint8_t cmd_id, const uint8_t *payload, size_t paylo
 }
 
 // Pending WiFi settings response callback — used to send the RPC result
-// asynchronously after the connection succeeds or fails.
+// asynchronously after the connection succeeds or fails — and the payload
+// budget of the transport the RPC arrived on, so the deferred reply is held
+// to the same limit as an immediate one.
 static improv_response_cb_t s_pending_wifi_cb = NULL;
+static size_t s_pending_wifi_max_payload = 0;
 
 static void handle_send_wifi_settings(const uint8_t *data, size_t len,
-                                      improv_response_cb_t cb)
+                                      improv_response_cb_t cb, size_t max_payload)
 {
     // Parse: [ssid_len, ssid..., password_len, password...]
     if (len < 1) {
@@ -197,6 +201,7 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
 
     // Store the response callback for async delivery on connect/fail
     s_pending_wifi_cb = cb;
+    s_pending_wifi_max_payload = max_payload;
 
     // Add network + connect via public API (non-blocking)
     wifi_network_t net = {0};
@@ -218,20 +223,32 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
  * Send an RPC result for @p cmd_id carrying the device's redirect URL -- the
  * shape both SEND_WIFI_SETTINGS and serial's GET_CURRENT_STATE answer with
  * once provisioned.
+ *
+ * The URL comes from config.improv.redirect_url, with "{ip}" expanded. With no
+ * template, or one whose expansion does not fit this transport's payload, the
+ * result carries zero strings -- the spec's "no redirect URL" -- rather than a
+ * truncated link.
  */
-static void send_redirect_url(uint8_t cmd_id, improv_response_cb_t cb)
+static void send_redirect_url(uint8_t cmd_id, improv_response_cb_t cb,
+                              size_t max_payload)
 {
+    size_t cap = IMPROV_RPC_MAX_PAYLOAD;
+    if (max_payload > 0 && max_payload < cap) cap = max_payload;
+
+    /* [len][url...] plus the helper's NUL, which is not sent. The URL may use
+     * every payload byte but the length byte, so out_size = cap leaves exactly
+     * cap - 1 for it. */
+    uint8_t payload[IMPROV_RPC_MAX_PAYLOAD + 1];
     wifi_status_t status;
     wifi_cfg_get_status(&status);
+    const char *tmpl = g_wifi_cfg ? g_wifi_cfg->config.improv.redirect_url : NULL;
+    size_t n = wcfg_redirect_url_build(tmpl, status.ip, (char *)payload + 1, cap);
+    if (n == 0 && tmpl && *tmpl) {
+        ESP_LOGW(TAG, "redirect_url too long");
+    }
+    payload[0] = (uint8_t)n;
 
-    char url[64];
-    snprintf(url, sizeof(url), "http://%s", status.ip);
-
-    uint8_t payload[128];
-    size_t poff = 0;
-    append_tlv_string(payload, sizeof(payload), &poff, url);
-
-    send_rpc_result(cmd_id, payload, poff, cb);
+    send_rpc_result(cmd_id, payload, n ? n + 1 : 0, cb);
 }
 
 /**
@@ -240,7 +257,7 @@ static void send_redirect_url(uint8_t cmd_id, improv_response_cb_t cb)
  * query, so it leaves the error state alone and fires nothing on the
  * application side.
  */
-static void handle_get_current_state(improv_response_cb_t cb)
+static void handle_get_current_state(improv_response_cb_t cb, size_t max_payload)
 {
     ESP_LOGD(TAG, "RPC: Get Current State");
 
@@ -248,7 +265,7 @@ static void handle_get_current_state(improv_response_cb_t cb)
     cb(IMPROV_SERIAL_TYPE_CURRENT_STATE, &state, 1);
 
     if (s_state == IMPROV_STATE_PROVISIONED) {
-        send_redirect_url(IMPROV_RPC_GET_CURRENT_STATE, cb);
+        send_redirect_url(IMPROV_RPC_GET_CURRENT_STATE, cb, max_payload);
     }
 }
 
@@ -453,7 +470,7 @@ void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
      * error is cleared: clearing it broadcasts a state packet of its own, and
      * a poll should report the error state rather than reset it. */
     if (transport == IMPROV_TRANSPORT_SERIAL && cmd_id == IMPROV_RPC_GET_CURRENT_STATE) {
-        handle_get_current_state(response_cb);
+        handle_get_current_state(response_cb, max_payload);
         return;
     }
 
@@ -462,7 +479,7 @@ void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
 
     switch (cmd_id) {
         case IMPROV_RPC_SEND_WIFI_SETTINGS:
-            handle_send_wifi_settings(cmd_data, data_len, response_cb);
+            handle_send_wifi_settings(cmd_data, data_len, response_cb, max_payload);
             break;
 
         case IMPROV_RPC_IDENTIFY:
@@ -495,7 +512,8 @@ void wifi_cfg_improv_on_got_ip(void)
 
         // Send deferred RPC result with redirect URL
         if (s_pending_wifi_cb) {
-            send_redirect_url(IMPROV_RPC_SEND_WIFI_SETTINGS, s_pending_wifi_cb);
+            send_redirect_url(IMPROV_RPC_SEND_WIFI_SETTINGS, s_pending_wifi_cb,
+                              s_pending_wifi_max_payload);
             s_pending_wifi_cb = NULL;
         }
     }

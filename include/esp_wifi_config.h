@@ -841,6 +841,26 @@ typedef struct {
     /// user to pick the right device from the BLE scan list.
     const char *ble_device_name;
     wifi_cfg_improv_identify_cb_t on_identify; ///< Optional identify callback
+    /// Redirect URL sent to the Improv client (BLE and Serial) once the
+    /// device has joined the network, and in the serial "request current
+    /// state" reply when already provisioned. Clients show it as a link.
+    ///
+    /// NULL (default) or "" → no URL is sent; clients show a plain
+    /// "connected" message. Set this only if the firmware serves something
+    /// at the address.
+    ///
+    /// The first `{ip}` is replaced with the station's IPv4 address in dotted
+    /// form; all other text is sent literally. Examples: `"http://{ip}"`,
+    /// `"http://{ip}:8080/setup"`, `"http://mydevice.local/"`. A URL that
+    /// does not fit the transport's reply payload is not sent (a warning is
+    /// logged) rather than truncated.
+    ///
+    /// Only the pointer is stored: the string must stay valid for as long as
+    /// Improv can run — use a string literal or a static buffer.
+    ///
+    /// Before 0.5.0 the library always sent `"http://<ip>"`; set
+    /// `"http://{ip}"` to keep that behaviour.
+    const char *redirect_url;
 } wifi_cfg_improv_config_t;
 
 /**

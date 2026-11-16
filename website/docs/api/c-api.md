@@ -297,6 +297,7 @@ wifi_cfg_config_t config = {
         .firmware_version = "1.0.0",
         .device_name = "My Device",
         .on_identify = my_identify_callback,
+        .redirect_url = "http://{ip}",   // NULL (default) = send no URL
     },
 };
 

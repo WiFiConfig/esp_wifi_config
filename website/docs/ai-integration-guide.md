@@ -119,6 +119,7 @@ in a designated initialiser replaces the whole sub-struct;
 | `.prov_ble.reset_on_failure` / `.max_failed_attempts` | Network Provisioning BLE | `false` / `3` | Set `reset_on_failure = true` to accept fresh credentials after a wrong password without rebooting; the threshold already defaults to 3 |
 | `.prov_ble.memory_policy` | Network Provisioning BLE | `WIFI_CFG_PROV_MEM_FREE_BTDM` | Bluetooth memory cleanup policy on prov deinit. Use `_FREE_BLE` if the app needs Classic BT after prov, `_FREE_BT` if it needs BLE, `_KEEP_ALL` if the app owns the BT stack. See [C API → Bluetooth memory policy](api/c-api). |
 | `.improv.ble_device_name` | Improv BLE GAP advertising | `"ESP32-WiFi-{id}"` | `{id}` replaced with last 3 MAC bytes |
+| `.improv.redirect_url` | Improv BLE and Serial | NULL (no URL sent) | Set `"http://{ip}"` only if the firmware serves HTTP on the station; first `{ip}` becomes the station IP. Must be a literal or static buffer |
 
 > Which Bluetooth stack do you prefer?
 
@@ -404,6 +405,7 @@ void app_main(void)
         //     .firmware_name = "my_project",         // Q5c
         //     .firmware_version = "1.0.0",           // Q5c
         //     .device_name = "My Device",            // Q5c
+        //     .redirect_url = "http://{ip}",         // only if HTTP stays up on STA
         // },
 
         // -- Custom variables (Q9) --

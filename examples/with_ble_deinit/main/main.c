@@ -340,6 +340,9 @@ void app_main(void)
     // WIFI_CFG_DEFAULTS put there, and GCC warns (-Woverride-init).
     snprintf(config.default_ap.ssid, sizeof(config.default_ap.ssid),
              "ESP_{id}");
+    // The library's HTTP server stays up after provisioning (WIFI_HTTP_FULL),
+    // so give Improv clients a link to it. Unset = no URL is sent.
+    config.improv.redirect_url = "http://{ip}";
 
     ret = wifi_cfg_init(&config);
     if (ret != ESP_OK) {

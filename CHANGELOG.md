@@ -38,6 +38,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   application's band mode afterwards, and the build prints a warning. 5 GHz
   networks entered by hand still connect. ESP-IDF 5.5+ scans both bands.
 
+### Changed
+
+- **Breaking:** Improv no longer sends a redirect URL unless one is
+  configured. The new `wifi_cfg_improv_config_t.redirect_url` (default NULL)
+  is sent after Send WiFi Settings succeeds and in the serial Request Current
+  State reply, over BLE and Serial alike; the first `{ip}` becomes the
+  station IPv4 address and the rest is literal (`"http://{ip}:8080/setup"`,
+  `"http://mydevice.local/"`). Previously `"http://<ip>"` was always sent,
+  so clients showed a link even on firmware with no HTTP server. Firmware
+  that wants the old link sets `redirect_url = "http://{ip}"`. A URL too long
+  for the transport's reply payload (on BLE, the negotiated MTU) is now
+  omitted with a warning instead of reaching the client truncated. See
+  `MIGRATION.md`.
+
 ### Fixed
 
 - The SoftAP never stopped after re-provisioning (#7). An application that

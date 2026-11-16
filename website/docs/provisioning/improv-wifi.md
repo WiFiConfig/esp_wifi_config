@@ -130,9 +130,34 @@ wifi_cfg_init(&(wifi_cfg_config_t){
         .firmware_version = "1.0.0",
         .device_name = "My Device",
         .on_identify = my_identify_callback,  // Optional: flash LED/make noise on Identify
+        .redirect_url = "http://{ip}",        // Optional: link shown after provisioning
     },
 });
 ```
+
+### Redirect URL
+
+When provisioning succeeds, Improv can hand the client a URL, which it shows
+as a link to the device. `redirect_url` controls it:
+
+- **NULL (default) or `""`**: no URL is sent. The client shows a plain
+  "connected" message. Leave it unset if the firmware runs no web server.
+- **Anything else** is sent as-is, with the first `{ip}` replaced by the
+  station's IPv4 address: `"http://{ip}"`, `"http://{ip}:8080/setup"`,
+  `"http://mydevice.local/"`. There are no other placeholders.
+
+The same URL goes out over BLE and Serial, both in the reply to Send WiFi
+Settings and in the serial Request Current State reply once provisioned. If
+the URL is too long for the transport's reply (on BLE, what the negotiated
+MTU allows), it is left out and a warning is logged, never truncated.
+
+The library stores only the pointer, so the string must stay valid for as long
+as Improv can run: a string literal or a static buffer.
+
+:::note Changed in 0.5.0
+Earlier versions always sent `http://<ip>`. To keep that, set
+`redirect_url = "http://{ip}"`.
+:::
 
 ## How to Provision
 
@@ -141,7 +166,8 @@ wifi_cfg_init(&(wifi_cfg_config_t){
 1. Open [improv-wifi.com](https://www.improv-wifi.com/) in Chrome or Edge
 2. Click "Connect device via Bluetooth"
 3. Select the device from the browser pairing dialog
-4. Enter WiFi credentials — the device connects and returns its IP
+4. Enter WiFi credentials — the device connects and, if `redirect_url` is
+   set, returns a link to itself
 
 ### Via ESPHome Companion App
 
@@ -161,7 +187,7 @@ wifi_cfg_init(&(wifi_cfg_config_t){
 |---|---|---|
 | Send WiFi Settings | 0x01 | Provide SSID + password, device connects |
 | Identify (BLE) | 0x02 | Flash LED / beep (calls `on_identify` callback) |
-| Request Current State (Serial) | 0x02 | Returns the current state; once provisioned, also the device URL |
+| Request Current State (Serial) | 0x02 | Returns the current state; once provisioned, also the redirect URL (if set) |
 | Get Device Info | 0x03 | Returns firmware name, version, chip, device name |
 | Get WiFi Networks | 0x04 | Triggers a WiFi scan and returns results |
 

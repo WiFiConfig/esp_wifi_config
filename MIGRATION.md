@@ -1,8 +1,8 @@
 # Migration Guide
 
 This document tracks breaking changes that affect downstream firmware
-using `esp_wifi_config`. The first section covers the Web UI source
-becoming a Kconfig choice; then the `esp_bus` dependency removed, `WIFI_CFG_DEFAULTS`, and the enum
+using `esp_wifi_config`. The first section covers Improv's redirect URL
+becoming opt-in (0.5.0); then the Web UI source becoming a Kconfig choice; then the `esp_bus` dependency removed, `WIFI_CFG_DEFAULTS`, and the enum
 renumbering); then 0.1.0 (custom BLE replaced by ESP-IDF Network
 Provisioning); the rest covers the historic rename from
 `esp_wifi_manager`.
@@ -11,6 +11,35 @@ Note that the event constants were renamed twice. Anything below that
 names `WIFI_CFG_EVT_*` describes an older migration; those names no
 longer exist. See "The `esp_bus` dependency is gone" for the current
 `WIFI_CFG_EVENT_*` enum.
+
+---
+
+## 0.5.0 — Improv sends no redirect URL by default
+
+### What changed
+
+After Improv provisioning succeeds, the library used to send the client a
+redirect URL of `http://<station IP>`, whether or not the firmware served
+anything there. It now sends one only if `config.improv.redirect_url` is
+set. With it unset (NULL, the default), Improv clients such as ESP Web Tools
+and BrewFlasher show a plain "connected" message instead of a link.
+
+### Who is affected
+
+Firmware that uses Improv (BLE or Serial) and wants clients to keep showing a
+link to the device.
+
+### What to do
+
+Set `redirect_url = "http://{ip}"` to keep the old behaviour:
+
+```c
+config.improv.redirect_url = "http://{ip}";
+```
+
+The first `{ip}` is replaced with the station's IPv4 address; everything else
+is literal, so `"http://{ip}:8080/setup"` or `"http://mydevice.local/"` work
+too. Only the pointer is stored, so use a string literal or a static buffer.
 
 ---
 
