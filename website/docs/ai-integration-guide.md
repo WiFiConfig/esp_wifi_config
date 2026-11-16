@@ -18,7 +18,7 @@ A standalone version of this questionnaire is available at [/llms-onboarding.txt
 
 Every project using ESP WiFi Config needs:
 
-1. **ESP-IDF >= 5.4** installed and configured (5.0.0 was supported by 0.0.x; the new Network Provisioning integration in 0.1.0 needs 5.4 or newer)
+1. **ESP-IDF >= 5.4** installed and configured
 2. **NVS flash** initialized before calling `wifi_cfg_init()`
 
 ---
@@ -37,6 +37,7 @@ Questions are numbered. Some are conditional — only ask them if the indicated 
 | ESP32-S2 | Yes | **No** | No BLE — skip all BLE/Improv BLE options |
 | ESP32-S3 | Yes | BLE | USB-OTG, 2.4GHz only |
 | ESP32-C3 | Yes | BLE | RISC-V, low cost |
+| ESP32-C5 | Yes | BLE | WiFi 6, 2.4 + 5 GHz. With BLE provisioning, use ESP-IDF 5.5+ so scans during BLE see 5 GHz |
 | ESP32-C6 | Yes | BLE | WiFi 6, Thread/Zigbee |
 | ESP32-H2 | **No** | BLE | **No WiFi — this library cannot be used** |
 
@@ -289,6 +290,7 @@ CONFIG_WIFI_CFG_NETWORK_PROVISIONING_BLE=y
 
 # === Improv Serial (independent of BLE — safe to combine with Network Provisioning) ===
 # CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
+# CONFIG_ESP_CONSOLE_NONE=y   # with Improv Serial: or move the console off its UART, or call uart_vfs_dev_use_driver() after wifi_cfg_init()
 
 # === Web UI (if Q3 includes Web UI) ===
 CONFIG_WIFI_CFG_ENABLE_WEBUI=y
@@ -443,7 +445,7 @@ void app_main(void)
 2. **Subscribe to events before `wifi_cfg_init()`** to catch events fired during initialization.
 3. **Use compound literals** for the config struct (the `&(wifi_cfg_config_t){...}` pattern) — this is idiomatic ESP-IDF C.
 4. **Always emit `WIFI_CFG_DEFAULTS` as the first initialiser** in the struct. `wifi_cfg_init()` does not patch fields left at zero: without the macro, `retry_interval_ms` is 0 and init returns `ESP_ERR_INVALID_ARG`, and `auto_reconnect` silently comes out `false`. If the user needs no overrides at all, `wifi_cfg_init(NULL)` is equivalent and simpler.
-5. **Do not set fields to their default values.** There are no longer any exceptions — `provisioning_mode` and `on_reconnect_exhausted` now default to `WIFI_PROV_ON_FAILURE` and `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` via the macro, so omit them unless the user chose something else. (`WIFI_PROV_ALWAYS` and `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` are `[DISABLED]`; `wifi_cfg_init()` logs a warning if either is selected.)
+5. **Do not set fields to their default values.** `provisioning_mode` and `on_reconnect_exhausted` default to `WIFI_PROV_ON_FAILURE` and `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` via the macro, so omit them unless the user chose something else. (`WIFI_PROV_ALWAYS` and `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` are `[DISABLED]`; `wifi_cfg_init()` logs a warning if either is selected.)
 6. **Include `#include "esp_console.h"`** only if CLI is enabled.
 
 ---
@@ -455,10 +457,10 @@ void app_main(void)
 3. **BLE requires Bluetooth enabled**: `CONFIG_BT_ENABLED=y` and either `CONFIG_BT_BLUEDROID_ENABLED=y` or `CONFIG_BT_NIMBLE_ENABLED=y`.
 4. **BLE needs larger partition table**: Use `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` when enabling BLE.
 5. **NimBLE needs stack size**: Set `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144` when using NimBLE.
-6. **Improv BLE works with both NimBLE and Bluedroid**: previous releases were Bluedroid-only — that limitation is gone.
+6. **Improv BLE works with both NimBLE and Bluedroid.**
 7. **Network Provisioning BLE and Improv BLE are mutually exclusive**: `CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING` and `CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE` cannot be enabled together — they each want to own the BLE GAP advertising and the host stack. Improv Serial is independent of BLE and remains safe alongside Network Provisioning.
 8. **Default networks are seeds**: They're only written to NVS on first boot. After that, NVS is the source of truth.
-9. **ESP32 is 2.4GHz only**: The device cannot connect to 5GHz WiFi networks.
+9. **Only the ESP32-C5 has 5GHz WiFi**: every other target is 2.4GHz only and cannot connect to 5GHz networks. On the C5 with BLE provisioning and ESP-IDF < 5.5, scans made while BLE is running only list 2.4GHz networks (IDFGH-15407); build with ESP-IDF 5.5+ to scan both bands.
 10. **Register handlers before init**: call `esp_event_loop_create_default()` then `esp_event_handler_register()` before `wifi_cfg_init()` to catch events fired during initialization. `wifi_cfg_init()` creates the loop too, so creating it first is harmless.
 11. **ESP32-S2 has no Bluetooth**: BLE and Improv BLE cannot be used.
 12. **ESP32-H2 has no WiFi**: This library cannot be used on ESP32-H2.

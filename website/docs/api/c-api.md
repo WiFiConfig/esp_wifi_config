@@ -84,6 +84,15 @@ esp_err_t wifi_cfg_disconnect(void);
 esp_err_t wifi_cfg_scan(wifi_scan_result_t *results, size_t max, size_t *count);
 ```
 
+`wifi_cfg_scan()` blocks until the scan finishes. It waits up to 10 s, or
+25 s on the ESP32-C5, whose all-band scan can spend that long on passive
+5 GHz/DFS channels, and returns `ESP_ERR_TIMEOUT` if the scan has not
+finished by then.
+
+On the ESP32-C5 with BLE provisioning compiled in and ESP-IDF before 5.5,
+a scan made while BLE provisioning is running covers 2.4 GHz only; see
+[ESP32-C5 on ESP-IDF before 5.5](../provisioning/ble-gatt.md#esp32-c5-on-esp-idf-before-55).
+
 ## Network Management
 
 ```c
@@ -145,7 +154,7 @@ Both are asynchronous (the work runs on the library's task; watch
 `provisioning_teardown_delay_ms` teardown, and both return
 `ESP_ERR_INVALID_STATE` before `wifi_cfg_init()`. This is the trigger for
 `WIFI_PROV_MANUAL`, and how to re-provision after a factory reset — see
-[Provisioning Modes](../provisioning/modes.md).
+[Provisioning Overview](../provisioning/modes.md#starting-and-stopping-from-the-application).
 
 ## Custom Variables
 
@@ -273,7 +282,7 @@ wifi_cfg_config_t config = {
     // cleanup_delay_ms (1000), reboot_max_wait_ms (15000).
     .prov_ble = {
         .pop                = "1234abcd",   // Security 1 PoP
-        .wifi_conn_attempts = 5,            // 0 = infinite (legacy default)
+        .wifi_conn_attempts = 5,            // 0 = retry forever (the default)
         .reset_on_failure   = true,         // accept retries without reboot
         .firmware_version   = "1.0.0",
     },
@@ -382,7 +391,7 @@ back to the library defaults documented in the table.
 | `memory_policy` | Bluetooth memory cleanup policy on provisioning deinit. See below. |
 | `keep_ble_on_after_stop` | If true, BLE stays advertising after the manager stops. Useful when the app takes over BLE post-provisioning. |
 | `cleanup_delay_ms` | Grace period the manager observes between stop and protocomm teardown. 0 → 1000 ms. Min 100 ms. |
-| `wifi_conn_attempts` | STA connection attempts before CRED_FAIL. 0 → infinite (legacy default). A bounded value gives the manager a chance to report failure cleanly. |
+| `wifi_conn_attempts` | STA connection attempts before CRED_FAIL. 0 → retry forever (the default). A bounded value gives the manager a chance to report failure cleanly. |
 | `stop_after_success` | Stop the manager on CRED_SUCCESS even when `stop_provisioning_on_connect` is false (useful in MANUAL mode). Ignored while reboot-on-success is active — the reboot supersedes any in-place stop. |
 | `disable_reboot_on_provisioning_success` | **Default false** (reboot enabled). Set true only when the app handles the BLE/Wi-Fi handoff itself. See [Reboot on successful provisioning](../provisioning/ble-gatt.md#reboot-on-successful-provisioning). |
 | `reboot_max_wait_ms` | Backstop window after CRED_SUCCESS before the forced reboot, in ms. 0 → 15000 ms. Must comfortably exceed the client's status-poll interval (~5 s for Espressif's SDK) plus associate + DHCP, or the client can report a false failure. Ignored when `disable_reboot_on_provisioning_success` is true. |

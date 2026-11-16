@@ -90,6 +90,9 @@ Response:
 
 `auth` is one of: `"OPEN"`, `"WEP"`, `"WPA"`, `"WPA2"`, `"WPA3"`, `"WPA/WPA2"`, `"UNKNOWN"`.
 
+The request returns when the scan finishes. That can take up to 10 s, or
+25 s on the ESP32-C5, so give clients a timeout longer than that.
+
 ### Add Network
 
 ```bash

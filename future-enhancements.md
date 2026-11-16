@@ -10,72 +10,80 @@ over adding new logic.
 
 ---
 
-## 1. Extensible Static File Serving & URL Prefix
+## 1. URL Prefix for the Web UI
 
-Currently only 3 hardcoded URI handlers exist (`/`, `/assets/app.js`,
-`/assets/index.css`). This has two limitations:
+The Web UI is served by a `/` handler and a `/*` wildcard GET handler.
+Any path is looked up in the application asset provider
+(`wifi_cfg_webui_set_asset_provider()`), then in the compiled-in source
+(embedded or filesystem), so a custom app can already serve extra assets.
+`get_content_type()` covers `.woff2`, `.ico` and `.jpg`/`.jpeg` alongside
+the usual web types.
 
-1. A custom app that needs additional assets (images, locale JSON files,
-   extra JS chunks) has no way to serve them.
-2. When the device hosts multiple web services from a shared filesystem,
-   there is no way to namespace the WiFi Config UI under a URL prefix
-   (e.g., `/wifi/`).
+What is still missing is a way to namespace the UI. When the device
+hosts several web services, the library's `/` and `/*` handlers claim the
+root, and there is no way to move the WiFi Config UI under a prefix such
+as `/wifi/`.
 
 **Proposal:**
 
-**Wildcard file serving:** When `CONFIG_WIFI_CFG_WEBUI_SOURCE_FILESYSTEM` is
-selected, register a low-priority wildcard handler that calls
-`serve_from_filesystem()` for any unmatched path under the WebUI prefix.
-The content-type detection logic already exists — extend it to cover a
-few additional types (`.woff2`, `.ico`, `.jpg`/`.jpeg`).
-
-**URL prefix:** Add a `const char *webui_base_path` field to
-`wifi_cfg_http_config_t` (default: `""`). When set (e.g., `"/wifi"`),
-all WebUI endpoints are registered under that prefix:
+Add a `const char *webui_base_path` field to `wifi_cfg_http_config_t`
+(default: `""`). When set (e.g., `"/wifi"`), the Web UI is registered
+under that prefix:
 
 - `/wifi/` serves `index.html`
-- `/wifi/assets/app.js` serves the JS bundle
-- `/wifi/assets/*` serves additional static assets
+- `/wifi/*` serves the bundle and any other static assets
 - Captive portal detection paths redirect to `http://<AP_IP><webui_base_path>/`
 
 This mirrors how `api_base_path` already works for API endpoints.
 
 **Scope:**
 - Add `webui_base_path` to `wifi_cfg_http_config_t`
-- Prefix all WebUI URI registrations with the configured path
-- Add wildcard handler registration in `wifi_cfg_webui_register_handlers()`
-- Expand MIME type map in `serve_from_filesystem()` (a few additional entries)
+- Register the `/` and `/*` GET handlers under the configured prefix
+- Strip the prefix before the asset lookup (provider, filesystem, embedded)
 - Update captive portal redirect target to use the prefix
+- Frontend: the built `index.html` references `/assets/app.js` and
+  `/assets/index.css` by absolute path, and `src/api/client.ts` hard-codes
+  `/api/wifi`. Both need to follow the configured paths (relative asset
+  URLs, and an API base the firmware can pass to the page) — the latter
+  also matters today for any app that changes `api_base_path`
 
 ---
 
-## 2. Error Codes & Internationalization
+## 2. Structured API Error Codes
 
-Full-stack. The backend error codes and the frontend i18n system that
-interprets them ship together so there is no intermediate state where
-raw codes are shown to users.
+*The frontend half of the original plan (string extraction and an i18n
+framework) shipped in 0.3.2: `frontend/src/i18n/` uses
+`@nanostores/i18n`, with English as the base language and de/es/fr/vi
+catalogs. The firmware error codes below are still to do.*
 
-### 2a. Structured API Error Codes (firmware)
-
-Replace bare English error strings with short, machine-readable codes.
-The code **replaces** the current message (not a second field) to avoid
+The HTTP API answers errors with bare English strings, which the Web UI
+cannot translate. Replace them with short, machine-readable codes. The
+code **replaces** the current message (not a second field) to avoid
 increasing flash usage for string storage. Codes are kept short and are
 themselves human-readable enough for debugging.
 
 **Current behavior:**
 ```json
-{"error": "Already exists"}
+{"error": "Invalid JSON"}
 ```
 
 **Proposed behavior:**
 ```json
-{"error": "net_exists"}
+{"error": "bad_json"}
 ```
 
+The BLE provisioning custom endpoints already answer with codes of this
+form (`bad_json`, `missing_key`, `not_found`, `unknown_op`, …); the HTTP
+API should reuse the same codes wherever the meaning matches.
+
 **Scope:**
-- Define string constants for all error codes in a header (e.g., `wifi_cfg_errors.h`)
-- Update all `handler_*` functions in `esp_wifi_config_http.c` to use the code constants
-- Document error codes in the header
+- Define string constants for all error codes in a header (e.g., `wifi_cfg_errors.h`), shared with the BLE endpoints
+- Update `send_error()` callers in `esp_wifi_config_http.c` to use the code constants
+- Document error codes in the header and in the REST API docs
+- Frontend: `src/api/client.ts` currently throws `new Error(error.error)`
+  and the components only log failures to the console. Add an `errors`
+  message namespace keyed by code (with translations) and show the
+  translated message to the user
 
 **Error codes to define (approx.):**
 - `net_exists`, `net_not_found`, `net_limit`
@@ -85,48 +93,6 @@ themselves human-readable enough for debugging.
 - `ap_start_fail`, `ap_stop_fail`, `ap_inactive`
 - `auth_required`, `auth_fail`
 - `reset_fail`, `internal`
-
-### 2b. Extract Hardcoded Strings (frontend)
-
-Pull all user-facing strings out of components into a central locale file.
-
-**Scope:**
-- Create `src/i18n/strings/en.json` with all UI strings keyed by dot-notation (e.g., `"status.connected"`, `"networks.scan_button"`, `"errors.net_not_found"`)
-- Audit all components for hardcoded text:
-  - `StatusCard.tsx` (~8 strings)
-  - `NetworkList.tsx` (~10 strings)
-  - `SavedNetworks.tsx` (~6 strings)
-  - `APSettings.tsx` (~8 strings)
-  - `App.tsx` (~2 strings)
-- Replace inline strings with imports from the JSON
-
-### 2c. i18n Framework (frontend)
-
-Implement a lightweight translation system. A full library like
-`i18next` (~15KB) would nearly double the ~25KB gzipped bundle — a
-custom Preact context + hook at <1KB is the right approach given flash
-constraints.
-
-**Proposal:**
-- `src/i18n/index.ts` — translation context provider and `useTranslate()` hook
-- `src/i18n/strings/<locale>.json` — one file per locale
-- Interpolation support: `t('status.connected_to', { ssid })` → `"Connected to MyNetwork"`
-- Locale detection: check `navigator.language`, fall back to `"en"`
-- Locale override: store preference in a custom variable (`_locale`) via the vars API
-- RTL support: set `dir="rtl"` on `<html>` when locale is Arabic, Hebrew, etc.
-- Backend error mapping: the `error` code (from 2a) is used as a translation key under `errors.*`
-
-**Bundle impact:** The i18n hook itself is <1KB. Each locale JSON file
-is ~1-2KB uncompressed, ~0.5KB gzipped. Only the active locale is
-loaded at runtime. The embedded build can ship with just English;
-additional locales can be served from the filesystem (enabled by
-enhancement 1's extensible file serving).
-
-**Scope:**
-- New files: `src/i18n/index.ts`, `src/i18n/strings/en.json` (from 2b), additional locale files
-- Wrap `<App>` in a `<TranslationProvider>`
-- Update all components to use `useTranslate()` instead of raw string imports
-- Add locale switcher to the UI (small dropdown or auto-detect only)
 
 ---
 

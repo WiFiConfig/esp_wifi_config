@@ -18,9 +18,9 @@ Many applications need BLE for more than just WiFi provisioning — sensor data 
 ```
 1. App initializes NimBLE stack
 2. wifi_cfg_init() detects NimBLE already running
-   → registers 0xFFE0 GATT service only (service-only mode)
+   → registers its Improv GATT service only (service-only mode)
 3. User provisions WiFi via BLE
-4. wifi_cfg_deinit() removes 0xFFE0 service, leaves NimBLE running
+4. wifi_cfg_deinit() removes the Improv service, leaves NimBLE running
 5a. (GATT mode)  App registers its own 0xAA00 GATT service and advertises
 5b. (Scan mode)  App starts passive BLE scan, logs discovered devices
 ```
@@ -47,21 +47,14 @@ To switch modes, change the `EXAMPLE_MODE` define at the top of `main/main.c`:
 ## Usage
 
 1. Flash the device and open the serial monitor
-2. Use the [Python BLE CLI](../../tools/wifi_ble_cli/) to provision WiFi:
-
-```bash
-cd tools/wifi_ble_cli
-python wifi_ble_cli.py scan
-python wifi_ble_cli.py add "MyWiFi" "password123"
-python wifi_ble_cli.py connect
-```
+2. Provision WiFi over Improv BLE: open [improv-wifi.com](https://www.improv-wifi.com/) in Chrome or Edge, click "Connect device via Bluetooth", pick the device and enter your WiFi credentials
 
 3. Once WiFi connects (or after 60s timeout), the WiFi Config deinitializes and the app takes over BLE
 
 **GATT service mode:**
 
 4. The device advertises as "ESP32-App" with a custom 0xAA00 GATT service
-5. Use any BLE scanner app to verify the 0xFFE0 service is gone and 0xAA00 is present
+5. Use any BLE scanner app to verify the Improv service is gone and 0xAA00 is present
 
 **Scan-only mode:**
 

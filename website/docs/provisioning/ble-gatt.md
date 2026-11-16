@@ -8,11 +8,7 @@ description: Provision Wi-Fi over BLE using ESP-IDF's official Wi-Fi Provisionin
 
 ESP WiFi Config integrates with ESP-IDF's official **Wi-Fi Provisioning**
 manager (`wifi_prov_mgr` on IDF 5.4, `network_prov_mgr` on IDF 6.x) over
-the BLE scheme. This replaces the previous custom JSON-over-GATT service
-(UUID `0xFFE0`) which has been removed — see [MIGRATION.md][migrate] for
-how to update existing client tools.
-
-[migrate]: https://github.com/WiFiConfig/esp_wifi_config/blob/main/MIGRATION.md
+the BLE scheme.
 
 ## Why Network Provisioning
 
@@ -94,7 +90,7 @@ wifi_cfg_init(&(wifi_cfg_config_t){
 | `WIFI_PROV_ON_FAILURE` | start when no networks saved or all failed (**the default**) |
 | `WIFI_PROV_WHEN_UNPROVISIONED` | start only if no networks saved |
 | `WIFI_PROV_MANUAL` | only via explicit API call |
-| `WIFI_PROV_ALWAYS` | **Disabled** — treated as `WIFI_PROV_MANUAL`. See [Provisioning Modes](./modes.md#modes). |
+| `WIFI_PROV_ALWAYS` | **Disabled** — treated as `WIFI_PROV_MANUAL`. See [Provisioning Overview](./modes.md#when-provisioning-starts). |
 
 `stop_provisioning_on_connect` and `provisioning_teardown_delay_ms`
 schedule shutdown of the active provisioning interfaces after the station gets
@@ -223,10 +219,9 @@ salt/verifier is provided, `wifi_cfg_init()` returns
 ## Custom protocomm endpoints
 
 Alongside the standard `prov-config` / `prov-scan` endpoints, the library
-registers four custom protocomm endpoints. They are minimal by design —
-the goal is to expose the library's higher-level state, not to recreate
-the broad pre-Wi-Fi management surface that previously lived in the
-0xFFE0 service.
+registers four custom protocomm endpoints. They are minimal by design:
+they expose the library's higher-level state and custom variables, and
+leave Wi-Fi credentials to the standard endpoints.
 
 | Endpoint | Direction | Purpose |
 |----------|-----------|---------|
@@ -316,3 +311,27 @@ remains safe to enable alongside Network Provisioning.
   managed component, declared in this library's `idf_component.yml`
   with an `idf_version >=6.0` rule. The implementation switches between
   the two via a thin compatibility shim in `esp_wifi_config_prov_ble.c`.
+
+### ESP32-C5 on ESP-IDF before 5.5
+
+On ESP-IDF before 5.5, the ESP32-C5 cannot finish the 5 GHz part of a
+Wi-Fi scan while Bluetooth is running (Espressif IDFGH-15407). The scan
+can time out, and a scan requested over BLE then never answers the
+client.
+
+The library works around it whenever BLE provisioning (this backend or
+Improv BLE) is compiled in for the C5 on ESP-IDF before 5.5:
+
+- While BLE provisioning is running, Wi-Fi scans are limited to 2.4 GHz.
+  This covers the `prov-scan` list and any other scan made in that
+  window, such as from the Web UI, the REST API or `wifi_cfg_scan()`.
+- The application's band mode is restored when the scan or the BLE
+  provisioning session ends, on every exit path.
+- A 5 GHz network the user enters by hand still connects, because the
+  connection is made with the application's own band mode.
+- The build prints a `#warning` pointing at the limitation.
+
+ESP-IDF 5.5 and later scan both bands with BLE running, and the
+workaround compiles out. Build C5 firmware that uses BLE provisioning
+against ESP-IDF 5.5 or newer if users need to pick 5 GHz networks from
+the scan list.

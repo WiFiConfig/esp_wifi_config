@@ -57,7 +57,64 @@ CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y
 CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
 CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM=0
 CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD=115200
+CONFIG_ESP_CONSOLE_NONE=y   # or another console option below
 ```
+
+:::warning The default console breaks Improv Serial on the same UART
+By default the ESP-IDF console uses UART0, which is also Improv Serial's
+default UART (`CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM`). With the default
+console that does not work: log output corrupts the binary frames, and heavy
+logging can stall Improv replies indefinitely. Pick one of these:
+
+1. **Move or disable the console (recommended).** Set
+   `CONFIG_ESP_CONSOLE_NONE=y`, or move the console to USB-Serial-JTAG
+   (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`, on chips that have it) or to a
+   different UART. Improv Serial then has its UART to itself.
+2. **Keep the console and route it through the UART driver.** Use this when
+   you need the console on that UART. Call `uart_vfs_dev_use_driver()` right
+   after `wifi_cfg_init()`, which is what installs the driver:
+
+   ```c
+   #include "driver/uart_vfs.h"
+
+   ESP_ERROR_CHECK(wifi_cfg_init(&cfg));
+   uart_vfs_dev_use_driver(CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM);
+   ```
+
+   Improv frames then arrive intact, but they are interleaved with log lines in
+   the serial output, and boot and panic messages still bypass the driver.
+   Don't install the UART driver yourself before `wifi_cfg_init()`: the library
+   then skips its own UART setup, including the Kconfig baud rate. This option
+   has been tested on a classic ESP32 at 115200 baud.
+:::
+
+:::note If the link fails with `iram0_0_seg overflowed`
+Improv Serial installs the ESP-IDF UART driver, and with default settings
+the driver's ring buffer code is placed in IRAM. Most targets have room to
+spare, but a classic ESP32 build that already uses Wi-Fi and BLE often has
+almost none, and the linker error does not name this library.
+
+1. Set `CONFIG_RINGBUF_PLACE_FUNCTIONS_INTO_FLASH=y`. This moves the non-ISR
+   ring buffer functions to flash and is safe in practically every
+   application: it only rules out calling them while the flash cache is
+   disabled.
+2. If that is not enough, `CONFIG_RINGBUF_PLACE_ISR_FUNCTIONS_INTO_FLASH=y`
+   moves the ISR functions too, but it is only safe when
+   `CONFIG_UART_ISR_IN_IRAM` is off **and** nothing else calls the ring
+   buffer from an IRAM interrupt. Check that before enabling it: ESP-IDF
+   writes a cross-reference table into the link map, and this prints every
+   `...FromISR` ring buffer function with the objects that call it:
+
+   ```bash
+   awk '/^[xv]Ringbuffer[A-Za-z]*FromISR/{p=1;print;next} /^[^ ]/{p=0} p' build/<project>.map
+   ```
+
+   The file next to each function name is `libesp_ringbuf.a`, where it is
+   defined; the indented files below it are its callers. Each caller's
+   interrupt handler must run from flash: for the UART driver that means
+   `CONFIG_UART_ISR_IN_IRAM` off, and other drivers in the list have their
+   own IRAM-ISR options to check.
+:::
 
 ### Runtime Config
 
@@ -148,6 +205,10 @@ What survives the cut is chosen for you: scan results arrive strongest-first
 and are already deduplicated by SSID, so the networks that drop off are the
 faintest ones. A device in a crowded band will not show a user every SSID over
 BLE, and cannot — but it will show them the nearby ones.
+
+On the ESP32-C5 with ESP-IDF before 5.5, scans made while Improv BLE is
+running list only 2.4 GHz networks; see
+[ESP32-C5 on ESP-IDF before 5.5](./ble-gatt.md#esp32-c5-on-esp-idf-before-55).
 
 ## BLE Stack Requirements
 
