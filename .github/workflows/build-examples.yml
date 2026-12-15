@@ -29,9 +29,17 @@ jobs:
         idf_target:
           - esp32
           - esp32s3
+          - esp32c5
+          - esp32c6
         idf_version:
           - "v5.4"
           - "v5.5"
+        exclude:
+          # The ESP32-C5 is a preview target in ESP-IDF 5.4, and there even
+          # `idf.py --preview` fails to link: 5.4.3's own esp32c5 Wi-Fi
+          # library calls an undefined `phy_get_max_pwr_new`.
+          - idf_target: esp32c5
+            idf_version: "v5.4"
 
     container:
       image: espressif/idf:${{ matrix.idf_version }}

@@ -72,6 +72,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - A Wi-Fi scan that timed out was left running, so its late scan-done event
   could arrive during the next scan and end that request's wait early. A
   timed-out scan is now stopped.
+- The `with_improv` example builds for the ESP32-C6. With Bluedroid it
+  overflowed the 1.5 MB app partition by about 116 KB; it now uses NimBLE on
+  the C6, as it already did on the C5. CI builds the examples for the C6.
 
 ### Documentation
 
