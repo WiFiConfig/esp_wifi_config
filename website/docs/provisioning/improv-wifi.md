@@ -57,36 +57,64 @@ CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y
 CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
 CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM=0
 CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD=115200
-CONFIG_ESP_CONSOLE_NONE=y   # or another console option below
+CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG=y   # default; chips with a built-in USB port
 ```
 
-:::warning The default console breaks Improv Serial on the same UART
-By default the ESP-IDF console uses UART0, which is also Improv Serial's
-default UART (`CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM`). With the default
-console that does not work: log output corrupts the binary frames, and heavy
-logging can stall Improv replies indefinitely. Pick one of these:
+#### Which port Improv Serial uses
 
-1. **Move or disable the console (recommended).** Set
-   `CONFIG_ESP_CONSOLE_NONE=y`, or move the console to USB-Serial-JTAG
-   (`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`, on chips that have it) or to a
-   different UART. Improv Serial then has its UART to itself.
-2. **Keep the console and route it through the UART driver.** Use this when
-   you need the console on that UART. Call `uart_vfs_dev_use_driver()` right
-   after `wifi_cfg_init()`, which is what installs the driver:
+When provisioning opens, Improv Serial picks one port:
 
-   ```c
-   #include "driver/uart_vfs.h"
+- the chip's built-in USB-Serial-JTAG port, if a computer is connected to it;
+- otherwise the UART set by `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM` (or
+  `improv.serial_uart_num`).
 
-   ESP_ERROR_CHECK(wifi_cfg_init(&cfg));
-   uart_vfs_dev_use_driver(CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM);
-   ```
+"Connected" means the port is receiving USB start-of-frame packets from a
+host, so a board powered from a charger or power bank stays on the UART.
+Improv re-checks four times a second while provisioning is open and moves to
+the other port if the answer changes.
 
-   Improv frames then arrive intact, but they are interleaved with log lines in
-   the serial output, and boot and panic messages still bypass the driver.
-   Don't install the UART driver yourself before `wifi_cfg_init()`: the library
-   then skips its own UART setup, including the Kconfig baud rate. This option
-   has been tested on a classic ESP32 at 115200 baud.
-:::
+Using the built-in port matters on boards that wire their USB connector only
+to it, such as the Seeed XIAO, M5StickC S3 and LilyGO T-Display S3: on a UART
+alone, ESP Web Tools can flash them over the cable but cannot provision them.
+A board whose connector goes to a USB-to-UART bridge keeps using the UART,
+because no computer is on its built-in port.
+
+The built-in port exists on the ESP32-S3, C3, C5 and C6, and Improv uses it
+when `CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG` is on (the default).
+ESP32 and ESP32-S2 are UART only. Turn the option off if the application uses
+the built-in USB port for something else while provisioning is open, or to
+keep Improv on the UART on a board with both ports connected to a computer.
+With it on, ESP-IDF's USB connection monitor runs a small check every
+FreeRTOS tick. That monitor is already present whenever the console uses the
+USB port, which on these chips is the ESP-IDF default (as the secondary
+console).
+
+Improv holds the port only while provisioning is open. It installs the
+port's driver when provisioning opens and removes it when provisioning closes,
+or on `wifi_cfg_deinit()`; the rest of the time it leaves the UART and the
+USB port alone. If the application has already installed that driver,
+Improv uses it as it is, including its baud rate rather than
+`CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD`, and leaves it installed.
+
+On UART1 or UART2 the application routes the pins: call `uart_set_pin()`
+before `wifi_cfg_init()`. Improv then keeps the driver it installs on that
+UART after provisioning closes, because removing the driver would disable
+those pins and leave Improv mute the next time provisioning opens.
+
+#### Sharing the port with the console
+
+The ESP-IDF console can stay on the same port. By default it uses UART0,
+which is also Improv's default UART, and on chips with a built-in USB port
+it also writes to that port as the secondary console. When Improv installs
+the driver for a port the console uses, it routes console output through
+that driver while it holds it and switches it back when it releases it. Each
+Improv frame goes out whole, and log lines fall between frames, where Improv
+clients such as ESP Web Tools skip them. Boot and panic messages still bypass
+the driver. If the application installed the driver itself, Improv leaves the
+console as the application set it.
+
+For a port that carries Improv frames and nothing else, disable the console
+(`CONFIG_ESP_CONSOLE_NONE=y`) or move it to a port Improv does not use.
 
 :::note If the link fails with `iram0_0_seg overflowed`
 Improv Serial installs the ESP-IDF UART driver, and with default settings

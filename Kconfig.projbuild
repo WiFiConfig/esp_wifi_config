@@ -231,7 +231,9 @@ menu "WiFi Config"
             default n
             depends on !WIFI_CFG_ENABLE_CLI
             help
-                Enable the Improv WiFi Serial transport over UART.
+                Enable the Improv WiFi Serial transport. It answers on a UART,
+                or on the chip's built-in USB port while a computer is
+                connected to it (WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG).
                 Uses the Improv Serial framing protocol.
                 Reference: https://www.improv-wifi.com/
 
@@ -243,20 +245,45 @@ menu "WiFi Config"
                 output via esp_console while Improv Serial frames binary
                 bytes on the same stream), so only one can be active.
 
-                The ESP-IDF console shares UART0 with Improv Serial by
-                default, and with the default console that does not work:
-                log output corrupts the binary frames, and heavy logging can
-                stall Improv replies indefinitely. Either:
-                  - disable the console (CONFIG_ESP_CONSOLE_NONE) or move it
-                    off the Improv Serial UART (WIFI_CFG_IMPROV_SERIAL_UART_NUM),
-                    e.g. to USB-Serial-JTAG (CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG)
-                    or a different UART; or
-                  - keep it, and route console output through the UART driver
-                    by calling uart_vfs_dev_use_driver(<uart>) (from
-                    driver/uart_vfs.h) right after wifi_cfg_init(), which
-                    installs the driver. Improv frames then arrive intact, but
-                    they interleave with log lines in the serial output, and
-                    boot and panic messages still bypass the driver.
+                Improv holds its port only while provisioning is open. It
+                installs the port's driver when provisioning opens and
+                removes it when provisioning closes, unless the application
+                installed that driver itself, in which case Improv uses it
+                and leaves it in place. On UART1 or UART2 Improv keeps a
+                driver it installed, because removing it would undo the
+                application's pin routing (see WIFI_CFG_IMPROV_SERIAL_UART_NUM).
+
+                The ESP-IDF console can share the port. While Improv holds a
+                driver it installed, console output goes through that driver,
+                so each Improv frame goes out whole and log lines fall between
+                frames, where Improv clients such as ESP Web Tools skip them.
+                Boot and panic messages still bypass the driver. For a port
+                that carries Improv frames and nothing else, disable the
+                console (CONFIG_ESP_CONSOLE_NONE) or move it to another port.
+
+        config WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG
+            bool "Use the built-in USB port when a computer is connected to it"
+            default y
+            depends on WIFI_CFG_ENABLE_IMPROV_SERIAL && SOC_USB_SERIAL_JTAG_SUPPORTED && USJ_ENABLE_USB_SERIAL_JTAG
+            help
+                On chips with a built-in USB-Serial-JTAG port (ESP32-S3, C3,
+                C5, C6), Improv Serial answers on that port instead of the
+                UART whenever a computer is connected to it. Many boards
+                (Seeed XIAO, M5StickC S3, LilyGO T-Display S3) wire their USB
+                connector only to this port; without this option, ESP Web
+                Tools can flash them over the cable but cannot provision them.
+
+                The port is chosen when provisioning opens and checked again
+                four times a second while it stays open. "Connected" means the
+                port is receiving USB frames from a host, so a board powered
+                from a charger or power bank keeps using the UART.
+
+                Turn this off if the application uses the built-in USB port
+                for something else while provisioning is open. With it on,
+                ESP-IDF's USB connection monitor runs a small check on every
+                FreeRTOS tick; that monitor is already present whenever the
+                console uses the USB port, which is the ESP-IDF default on
+                these chips.
 
         config WIFI_CFG_IMPROV_SERIAL_UART_NUM
             int "Improv Serial UART port number"
@@ -264,7 +291,16 @@ menu "WiFi Config"
             depends on WIFI_CFG_ENABLE_IMPROV_SERIAL
             help
                 UART port number used for Improv Serial transport.
-                0 = UART0, 1 = UART1, 2 = UART2.
+                0 = UART0, 1 = UART1, 2 = UART2. On chips with a built-in USB
+                port, this UART is used while no computer is connected to that
+                port (see WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG).
+
+                Improv routes UART0 to its default pins, unless UART0 is the
+                console, which startup has already routed. For UART1 or
+                UART2, call uart_set_pin() before wifi_cfg_init(); Improv
+                then keeps the driver it installs on that UART after
+                provisioning closes, since removing the driver would disable
+                those pins.
 
         config WIFI_CFG_IMPROV_SERIAL_BAUD
             int "Improv Serial baud rate"

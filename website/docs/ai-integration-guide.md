@@ -65,7 +65,7 @@ This affects project setup but not runtime code.
 | **Web UI** | Embedded Preact frontend served on the captive portal (richer than plain API) | SoftAP enabled | `CONFIG_WIFI_CFG_ENABLE_WEBUI=y` |
 | **Network Provisioning (BLE)** | Provision via Espressif's official "ESP BLE Provisioning" app or `esp_prov` Python tool | Bluetooth-capable chip | `CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING=y` + BT stack |
 | **Improv WiFi (BLE)** | Open standard provisioning via Chrome/Edge Web Bluetooth or ESPHome app | Bluetooth-capable chip | `CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y` + BT stack — **mutually exclusive** with Network Provisioning BLE |
-| **Improv WiFi (Serial)** | Open standard provisioning via Chrome/Edge Web Serial | UART access | `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y` |
+| **Improv WiFi (Serial)** | Open standard provisioning via Chrome/Edge Web Serial | UART access, or the built-in USB port on ESP32-S3/C3/C5/C6 | `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y` |
 | **CLI** | Serial console commands (`wifi status`, `wifi scan`, etc.) | ESP Console REPL init in app code | `CONFIG_WIFI_CFG_ENABLE_CLI=y` |
 | **None** | No provisioning — device only connects to hardcoded/NVS networks | — | — |
 
@@ -149,7 +149,7 @@ the active Kconfig).
 
 | Setting | Default | Notes |
 |---|---|---|
-| UART port | `0` | Usually UART0 for USB |
+| UART port | `0` | Usually UART0 for USB. On ESP32-S3/C3/C5/C6, Improv uses the built-in USB port instead while a computer is connected to it (`CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG`, default on) |
 | Baud rate | `115200` | Match the monitor baud rate |
 
 #### Q5e: CLI settings (if CLI selected)
@@ -291,7 +291,7 @@ CONFIG_WIFI_CFG_NETWORK_PROVISIONING_BLE=y
 
 # === Improv Serial (independent of BLE — safe to combine with Network Provisioning) ===
 # CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
-# CONFIG_ESP_CONSOLE_NONE=y   # with Improv Serial: or move the console off its UART, or call uart_vfs_dev_use_driver() after wifi_cfg_init()
+# CONFIG_ESP_CONSOLE_NONE=y   # optional with Improv Serial; without it the console shares Improv's port
 
 # === Web UI (if Q3 includes Web UI) ===
 CONFIG_WIFI_CFG_ENABLE_WEBUI=y
@@ -494,7 +494,7 @@ answer differs:
 | `http.api_base_path` | `"/api/wifi"` | |
 | `http.auth_username` | `"admin"` | Only relevant if `enable_auth = true` |
 | `http.auth_password` | `"admin"` | Only relevant if `enable_auth = true` |
-| `improv.serial_uart_num` | `0` | From `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM` |
+| `improv.serial_uart_num` | `0` | From `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM`. Used while no computer is on the built-in USB port |
 | `improv.serial_baud_rate` | `115200` | From `CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD` |
 | `prov_ble.cleanup_delay_ms` | `1000` | |
 | `prov_ble.reboot_max_wait_ms` | `15000` | |

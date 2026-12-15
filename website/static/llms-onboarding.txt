@@ -155,6 +155,9 @@ Q5c: IMPROV SETTINGS (if Improv selected)
 Q5d: IMPROV SERIAL SETTINGS (if Improv Serial selected)
   Ask: UART port and baud rate?
   Defaults: UART0, 115200
+  On ESP32-S3/C3/C5/C6, Improv uses the built-in USB port instead while a
+  computer is connected to it (CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG,
+  default y).
 
 Q5e: CLI (if CLI selected)
   No config needed. User must init ESP Console REPL in app_main().
@@ -287,7 +290,7 @@ There are two categories of configuration flags:
     CONFIG_WIFI_CFG_NETWORK_PROVISIONING_BLE=y      (paired with the above)
     CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y      (if Improv BLE selected — mutually exclusive with Network Provisioning BLE)
     CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y   (if Improv Serial selected — independent of BLE)
-    CONFIG_ESP_CONSOLE_NONE=y                (with Improv Serial — or move the console off its UART, or keep it and call uart_vfs_dev_use_driver(<uart>) right after wifi_cfg_init(); the default console corrupts Improv frames)
+    CONFIG_ESP_CONSOLE_NONE=y                (optional with Improv Serial — without it the console shares Improv's port; log lines fall between Improv frames)
     CONFIG_WIFI_CFG_ENABLE_WEBUI=y           (if Web UI selected)
     CONFIG_WIFI_CFG_ENABLE_CLI=y             (if CLI selected)
 

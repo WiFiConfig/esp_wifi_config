@@ -396,7 +396,7 @@ BLE-provisioning surface as three independent Kconfig options under the
 |--------|-----------------|
 | `CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING` | ESP-IDF `wifi_prov_mgr` over BLE — the replacement for the custom 0xFFE0 service. |
 | `CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE` | Improv BLE transport (Web Bluetooth / ESPHome companion). Mutually exclusive with Network Provisioning (one BLE host). |
-| `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` | Improv Serial transport over UART. Independent of either BLE option, but mutually exclusive with `CONFIG_WIFI_CFG_ENABLE_CLI` (one console UART). |
+| `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` | Improv Serial transport over UART, or (0.5.0+) the built-in USB port while a computer is connected to it. Independent of either BLE option, but mutually exclusive with `CONFIG_WIFI_CFG_ENABLE_CLI` (one console UART). |
 
 If your existing sdkconfig already carries
 `# CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE is not set` /

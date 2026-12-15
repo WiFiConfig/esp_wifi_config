@@ -16,15 +16,16 @@ CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
 
 # Improv WiFi (standard protocol — BLE stack is initialized automatically)
 CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y
-# Uncomment to also enable Improv Serial over UART:
+# Uncomment to also enable Improv Serial. It answers on the UART below, or on
+# the built-in USB port while a computer is connected to it
+# (CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG, default y on this target):
 # CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
 # CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM=0
 # CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD=115200
-# With the default console on the Improv Serial UART, log output corrupts its
-# frames. Move the console to USB-Serial-JTAG (or set CONFIG_ESP_CONSOLE_NONE=y),
-# or keep it and call uart_vfs_dev_use_driver() after wifi_cfg_init() (see the
+# The console can share Improv's port; log lines fall between Improv frames.
+# For a port that carries only Improv frames, disable the console (see the
 # WIFI_CFG_ENABLE_IMPROV_SERIAL Kconfig help):
-# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# CONFIG_ESP_CONSOLE_NONE=y
 
 # Move WiFi RX/TX IRAM functions to flash to free IRAM
 CONFIG_ESP_WIFI_IRAM_OPT=n

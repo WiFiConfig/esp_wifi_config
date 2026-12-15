@@ -37,6 +37,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   provisioning session limit the radio to 2.4 GHz and restore the
   application's band mode afterwards, and the build prints a warning. 5 GHz
   networks entered by hand still connect. ESP-IDF 5.5+ scans both bands.
+- Improv Serial on the chip's built-in USB port
+  (`CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG`, default on). On chips
+  with a USB-Serial-JTAG port (ESP32-S3, C3, C5, C6), Improv Serial answers on
+  that port while a computer is connected to it, and on the configured UART
+  otherwise. "Connected" means the port is receiving USB start-of-frame
+  packets from a host; a charger or power bank does not count. The port is
+  chosen when provisioning opens and re-checked four times a second while it
+  stays open, and Improv moves if the answer changes. Boards such as the Seeed
+  XIAO, M5StickC S3 and LilyGO T-Display S3 wire their USB connector only to
+  the built-in port, so ESP Web Tools could flash them over the cable but not
+  provision them. Turn the option off if the application uses the built-in
+  USB port for something else while provisioning is open, or to keep Improv on
+  the UART on a board with both ports connected to a computer. With it on,
+  ESP-IDF's USB connection monitor runs a small check every FreeRTOS tick; it
+  is already present whenever the console uses the USB port, which is the
+  ESP-IDF default on these chips (as the secondary console). ESP32 and
+  ESP32-S2 are UART only. Arduino builds are unchanged and use the configured
+  `Stream`.
 
 ### Changed
 
@@ -51,6 +69,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   for the transport's reply payload (on BLE, the negotiated MTU) is now
   omitted with a warning instead of reaching the client truncated. See
   `MIGRATION.md`.
+- Improv Serial holds its port only while provisioning is open (ESP-IDF).
+  The UART driver used to be installed by `wifi_cfg_init()` and never
+  removed. Now the driver for the chosen port is installed when provisioning
+  opens and removed when it closes, and on `wifi_cfg_deinit()`. If the
+  application had already installed that driver itself, Improv uses it as it
+  is, including its baud rate, and leaves it installed. An application that
+  relied on the library's UART driver being present after `wifi_cfg_init()`
+  or after provisioning closes now has to install the driver itself. On
+  UART1 or UART2, whose pins the application routes, Improv keeps a driver
+  it installed, because removing it would undo that routing.
 
 ### Fixed
 
@@ -75,17 +103,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - The `with_improv` example builds for the ESP32-C6. With Bluedroid it
   overflowed the 1.5 MB app partition by about 116 KB; it now uses NimBLE on
   the C6, as it already did on the C5. CI builds the examples for the C6.
-
-### Documentation
-
-- The `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help now explains how to run
-  Improv Serial alongside the ESP-IDF console, which shares UART0 by default.
-  With the default console, log output corrupts Improv frames and heavy logging
-  can stall replies. Either disable the console (`CONFIG_ESP_CONSOLE_NONE`) or
-  move it to USB-Serial-JTAG or another UART, or keep it and call
-  `uart_vfs_dev_use_driver()` after `wifi_cfg_init()` so console output goes
-  through the UART driver. A source comment cited this help text, which
-  previously said nothing about the console.
+- Improv Serial no longer re-routes the console UART's pins (ESP-IDF). With
+  Improv on UART0, it routed UART0 to its default pins even when UART0 was
+  the console, which moved a console configured on custom pins.
+- Improv Serial and the ESP-IDF console can share a port (ESP-IDF). The
+  console writes straight to the port unless it is routed through a driver,
+  so with the console on Improv's UART (UART0 for both by default) a log line
+  could land in the middle of an Improv frame. Now, when Improv installs the
+  driver for a port the console also uses (the console UART, or
+  USB-Serial-JTAG as primary or secondary console), it routes console output
+  through that driver while it holds it and switches it back when it releases
+  it. Each Improv frame goes out whole, and log lines fall between frames,
+  where Improv clients such as ESP Web Tools skip them. Boot and panic
+  messages still bypass the driver. The console no longer has to be disabled
+  or moved; `CONFIG_ESP_CONSOLE_NONE` or a console on another port remain the
+  options for a port that carries only Improv frames. The
+  `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help, which said nothing about the
+  console before, now describes this.
 
 ## [0.4.1] — 2026-09-19 - BLE credential persistence
 

@@ -90,7 +90,8 @@ on `wifi_cfg_prov_config_t`. See [C API → `.prov_ble`](./c-api#prov-network-pr
 |---|---|---|
 | `CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE` | n | Enable Improv BLE transport. Requires Bluetooth (`CONFIG_BT_ENABLED` with Bluedroid or NimBLE) and is mutually exclusive with `CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING` |
 | `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` | n | Enable Improv Serial transport. **Mutually exclusive with `CONFIG_WIFI_CFG_ENABLE_CLI`** |
-| `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM` | 0 | UART port for Improv Serial. Requires `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` |
+| `CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG` | y | Answer on the chip's built-in USB-Serial-JTAG port while a computer is connected to it, and on the UART otherwise. Only on chips with that port (ESP32-S3, C3, C5, C6). Requires `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` |
+| `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM` | 0 | UART port for Improv Serial; on chips with a built-in USB port, used while no computer is connected to it. Requires `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` |
 | `CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD` | 115200 | Baud rate for Improv Serial. Requires `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` |
 
 Improv Serial and the CLI cannot coexist: both want to own the console
@@ -99,17 +100,19 @@ Improv Serial frames binary bytes on the same stream. Enabling the CLI
 makes `CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL` unsettable, and any
 assignment to it is dropped without a warning.
 
-The ESP-IDF console also uses UART0 by default, which is Improv Serial's
-default UART (`CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM`). With the default
-console that does not work: log output corrupts the binary frames, and heavy
-logging can stall Improv replies indefinitely. Either disable the console
-(`CONFIG_ESP_CONSOLE_NONE=y`) or move it elsewhere, e.g. to USB-Serial-JTAG
-(`CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y`, on chips that have it) or to a
-different UART. If you need the console on that UART, keep it and route its
-output through the UART driver with `uart_vfs_dev_use_driver()` after
-`wifi_cfg_init()`; see
-[Improv WiFi](../provisioning/improv-wifi.md#esp-idf-kconfig)
-for the trade-offs.
+Improv Serial holds its port only while provisioning is open: it installs
+the port's driver when provisioning opens and removes it when provisioning
+closes, unless the application installed that driver itself (on UART1 or
+UART2, whose pins the application routes, Improv keeps the driver it
+installed). The ESP-IDF
+console can share the port (UART0 is the default for both). While Improv
+holds a driver it installed, console output goes through that driver, so each
+Improv frame goes out whole and log lines fall between frames, where Improv
+clients skip them; boot and panic messages still bypass the driver. For a port
+that carries only Improv frames, disable the console
+(`CONFIG_ESP_CONSOLE_NONE=y`) or move it to a port Improv does not use. See
+[Improv WiFi](../provisioning/improv-wifi.md#which-port-improv-serial-uses)
+for how the port is chosen.
 
 ## Common sdkconfig.defaults Combinations
 
@@ -178,7 +181,7 @@ CONFIG_BT_NIMBLE_ENABLED=y
 CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING=y
 CONFIG_WIFI_CFG_NETWORK_PROVISIONING_BLE=y
 CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
-CONFIG_ESP_CONSOLE_NONE=y   # or move the console / route it through the UART driver
+CONFIG_ESP_CONSOLE_NONE=y   # optional; without it the console shares Improv's port
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 ```
 
@@ -191,7 +194,7 @@ SoftAP portal, REST API and captive DNS left out of the image entirely.
 CONFIG_WIFI_CFG_ENABLE_SOFTAP=n
 CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
 CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM=0
-CONFIG_ESP_CONSOLE_NONE=y   # or move the console / route it through the UART driver
+CONFIG_ESP_CONSOLE_NONE=y   # optional; without it the console shares Improv's port
 ```
 
 ### Everything that can coexist (WebUI + Network Provisioning + Improv Serial)
@@ -203,7 +206,7 @@ CONFIG_WIFI_CFG_ENABLE_WEBUI=y
 CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING=y
 CONFIG_WIFI_CFG_NETWORK_PROVISIONING_BLE=y
 CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
-CONFIG_ESP_CONSOLE_NONE=y   # or move the console / route it through the UART driver
+CONFIG_ESP_CONSOLE_NONE=y   # optional; without it the console shares Improv's port
 CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
 ```
 
