@@ -55,8 +55,11 @@ If you set valid WiFi credentials in the code, the device will:
 ### Option 2: Captive Portal Setup
 
 If no valid networks are configured or none are available:
-1. Device starts SoftAP mode with SSID "ESP32-Setup"
-2. Connect your phone/computer to "ESP32-Setup" network
+1. Device starts SoftAP mode with SSID `ESP_XXXXXX`, where `XXXXXX` is the last
+   six hex digits of the board's MAC address (`ESP_{id}` in `main.c`). With
+   the placeholder networks still compiled in, this happens once both have
+   failed, roughly a minute or two after boot.
+2. Connect your phone/computer to the `ESP_XXXXXX` network (open, no password)
 3. Open browser to `http://192.168.4.1/api/wifi/scan` to see available networks
 4. Add a network via `POST http://192.168.4.1/api/wifi/networks`
 5. Connect via `POST http://192.168.4.1/api/wifi/connect`

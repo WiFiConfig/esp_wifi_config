@@ -42,6 +42,9 @@ static const char *TAG = "wifi_cfg_ble_nb";
 
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 static char s_device_name[32];
+// The app's GAP device name when it brought its own stack (service-only mode),
+// put back on deinit so the library's name does not outlive the library.
+static char s_app_device_name[32];
 
 /** true if we initialized the NimBLE stack ourselves; false if it was already running. */
 static bool s_ble_stack_owned = false;
@@ -303,6 +306,10 @@ esp_err_t wifi_cfg_ble_backend_init(const char *device_name)
         s_ble_stack_owned = false;
         ESP_LOGI(TAG, "NimBLE stack already running, registering service only");
 
+        const char *app_name = ble_svc_gap_device_name();
+        strncpy(s_app_device_name, app_name ? app_name : "", sizeof(s_app_device_name) - 1);
+        s_app_device_name[sizeof(s_app_device_name) - 1] = '\0';
+
         // Reset GATT db so we can re-register the GAP + Improv services.
         int reset_rc = ble_gatts_reset();
         if (reset_rc != 0) {
@@ -395,12 +402,25 @@ esp_err_t wifi_cfg_ble_backend_deinit(void)
     // GATT/stack teardown on top of that.
     wifi_cfg_ble_backend_stop();
 
+    if (!s_ble_stack_owned) {
+        // The controller keeps the last scan response until someone replaces
+        // it, and start_advertising() put the library's name in it. An app
+        // that sets only its advertising data afterwards (as with_ble_deinit
+        // does) would otherwise go on answering active scans -- every phone --
+        // as "ESP32-WiFi-xxxxxx".
+        int rsp_rc = ble_gap_adv_rsp_set_data(NULL, 0);
+        if (rsp_rc != 0) {
+            ESP_LOGW(TAG, "Failed to clear scan response data, rc=%d", rsp_rc);
+        }
+    }
+
     int rc = ble_gatts_reset();
     if (rc != 0) {
         ESP_LOGW(TAG, "ble_gatts_reset failed, rc=%d", rc);
     }
     ble_svc_gap_init();
-    ble_svc_gap_device_name_set(s_device_name);
+    // Hand the GAP name back as the app had it, not as the library set it.
+    ble_svc_gap_device_name_set(s_ble_stack_owned ? s_device_name : s_app_device_name);
     ble_gatts_start();
 
     if (s_ble_stack_owned) {

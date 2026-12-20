@@ -120,6 +120,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
   options for a port that carries only Improv frames. The
   `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help, which said nothing about the
   console before, now describes this.
+- After `wifi_cfg_deinit()` on a NimBLE stack the application owns
+  (service-only mode), the board still answered active scans with the
+  library's name: the scan response holding `ESP32-WiFi-xxxxxx` stayed in the
+  controller, so an app that set only its own advertising data (as
+  `examples/with_ble_deinit` does) showed up on phones under the library's
+  name. Deinit also set the GAP device name to the library's name. Deinit now
+  clears the scan response and restores the GAP name the application had
+  before `wifi_cfg_init()`.
+- `examples/with_ble_deinit` printed "WiFi not connected" every 10 s while
+  connected. After `wifi_cfg_deinit()` the library's status calls have no
+  state to report from, so the example now asks the WiFi driver, and prints
+  the `WiFi: <ssid> (<quality>%)` line its README shows. Its log also named a
+  `0xFFE0` service that no longer exists; it now says the Improv service.
+- `examples/basic` README gave the setup network as "ESP32-Setup". The
+  example names it `ESP_XXXXXX` from the board's MAC address.
 
 ## [0.4.1] — 2026-09-19 - BLE credential persistence
 
