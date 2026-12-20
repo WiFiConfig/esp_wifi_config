@@ -31,15 +31,21 @@ jobs:
           - esp32s3
           - esp32c5
           - esp32c6
+        # Exact patch releases, not the minor tag. The espressif/idf `v5.5`
+        # tag is the 5.5.0 image from July 2025, frozen there, and `v5.4` is
+        # 5.4.0: CI was quietly building against both .0 releases, and in
+        # 5.5.0 the ESP32-C5 is still a preview target that `idf.py
+        # set-target` refuses. Bump these to the newest patch release when
+        # one ships.
         idf_version:
-          - "v5.4"
-          - "v5.5"
+          - "v5.4.5"
+          - "v5.5.7"
         exclude:
           # The ESP32-C5 is a preview target in ESP-IDF 5.4, and there even
           # `idf.py --preview` fails to link: 5.4.3's own esp32c5 Wi-Fi
           # library calls an undefined `phy_get_max_pwr_new`.
           - idf_target: esp32c5
-            idf_version: "v5.4"
+            idf_version: "v5.4.5"
 
     container:
       image: espressif/idf:${{ matrix.idf_version }}
