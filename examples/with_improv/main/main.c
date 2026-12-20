@@ -128,6 +128,9 @@ void app_main(void)
     config.improv.firmware_version = "1.0.0";
     config.improv.device_name      = "ESP32 Improv Demo";
     config.improv.on_identify      = on_improv_identify;  // LED on Identify RPC
+    // The library's HTTP server stays up after provisioning (WIFI_HTTP_FULL),
+    // so hand Improv clients a link to it. Leave unset to send no URL.
+    config.improv.redirect_url     = "http://{ip}";
 
     ret = wifi_cfg_init(&config);
     if (ret != ESP_OK) {

@@ -84,6 +84,15 @@ esp_err_t wifi_cfg_disconnect(void);
 esp_err_t wifi_cfg_scan(wifi_scan_result_t *results, size_t max, size_t *count);
 ```
 
+`wifi_cfg_scan()` blocks until the scan finishes. It waits up to 10 s, or
+25 s on the ESP32-C5, whose all-band scan can spend that long on passive
+5 GHz/DFS channels, and returns `ESP_ERR_TIMEOUT` if the scan has not
+finished by then.
+
+On the ESP32-C5 with BLE provisioning compiled in and ESP-IDF before 5.5,
+a scan made while BLE provisioning is running covers 2.4 GHz only; see
+[ESP32-C5 on ESP-IDF before 5.5](../provisioning/ble-gatt.md#esp32-c5-on-esp-idf-before-55).
+
 ## Network Management
 
 ```c
@@ -125,6 +134,28 @@ esp_err_t wifi_cfg_set_ap_config(const wifi_cfg_ap_config_t *config);
 `wifi_cfg_start_ap()` takes a config for one run; `wifi_cfg_set_ap_config()`
 stores one. Use the setter when the change should outlive a reboot.
 
+An AP started with `wifi_cfg_start_ap()` belongs to the application and is
+not stopped by `stop_provisioning_on_connect`. To bring it up as part of
+provisioning, use `wifi_cfg_start_provisioning()` below.
+
+## Provisioning
+
+```c
+// Start every enabled provisioning interface (SoftAP if enable_ap, BLE,
+// Improv, HTTP provisioning handlers). Subject to stop_provisioning_on_connect.
+esp_err_t wifi_cfg_start_provisioning(void);
+
+// Stop them all and apply http_post_prov_mode
+esp_err_t wifi_cfg_stop_provisioning(void);
+```
+
+Both are asynchronous (the work runs on the library's task; watch
+`WIFI_CFG_EVENT_PROVISIONING_STARTED` / `_STOPPED`), both cancel a pending
+`provisioning_teardown_delay_ms` teardown, and both return
+`ESP_ERR_INVALID_STATE` before `wifi_cfg_init()`. This is the trigger for
+`WIFI_PROV_MANUAL`, and how to re-provision after a factory reset — see
+[Provisioning Overview](../provisioning/modes.md#starting-and-stopping-from-the-application).
+
 ## Custom Variables
 
 ```c
@@ -144,6 +175,9 @@ esp_err_t wifi_cfg_del_var(const char *key);
 // Erase all saved networks, variables, and AP config from NVS
 esp_err_t wifi_cfg_factory_reset(void);
 ```
+
+It does not restart provisioning. Restart the device, or call
+`wifi_cfg_start_provisioning()`.
 
 ## HTTP Server
 
@@ -223,6 +257,13 @@ wifi_cfg_config_t config = {
     // _PROVISION is currently disabled (treated as infinite retry).
     .max_reconnect_attempts = 10,          // 0 = infinite (the default)
 
+    // Weakest security a password-protected network may use. Zero (the
+    // default) keeps ESP-IDF's WPA2 minimum for passwords of 8+ chars;
+    // WIFI_AUTH_WPA_PSK / WIFI_AUTH_WEP opt in to legacy routers and weaken
+    // downgrade protection. Not applied to the BLE provisioning manager's
+    // own first connect. Uncomment only for devices that need it:
+    // .sta_min_auth_mode = WIFI_AUTH_WPA_PSK,
+
     // HTTP post-provisioning mode (the macro sets WIFI_HTTP_FULL)
     .http_post_prov_mode = WIFI_HTTP_API_ONLY,
 
@@ -241,7 +282,7 @@ wifi_cfg_config_t config = {
     // cleanup_delay_ms (1000), reboot_max_wait_ms (15000).
     .prov_ble = {
         .pop                = "1234abcd",   // Security 1 PoP
-        .wifi_conn_attempts = 5,            // 0 = infinite (legacy default)
+        .wifi_conn_attempts = 5,            // 0 = retry forever (the default)
         .reset_on_failure   = true,         // accept retries without reboot
         .firmware_version   = "1.0.0",
     },
@@ -256,6 +297,7 @@ wifi_cfg_config_t config = {
         .firmware_version = "1.0.0",
         .device_name = "My Device",
         .on_identify = my_identify_callback,
+        .redirect_url = "http://{ip}",   // NULL (default) = send no URL
     },
 };
 
@@ -304,7 +346,7 @@ What the macros set:
 | `default_ap.dhcp_start` / `.dhcp_end` | `"192.168.4.2"` / `"192.168.4.20"` |
 | `http.api_base_path` | `"/api/wifi"` |
 | `http.auth_username` / `.auth_password` | `"admin"` / `"admin"` |
-| `improv.serial_uart_num` | `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM` (0) |
+| `improv.serial_uart_num` | `CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM` (0); used while no computer is on the built-in USB port |
 | `improv.serial_baud_rate` | `CONFIG_WIFI_CFG_IMPROV_SERIAL_BAUD` (115200) |
 | `prov_ble.cleanup_delay_ms` | 1000 |
 | `prov_ble.reboot_max_wait_ms` | 15000 |
@@ -350,7 +392,7 @@ back to the library defaults documented in the table.
 | `memory_policy` | Bluetooth memory cleanup policy on provisioning deinit. See below. |
 | `keep_ble_on_after_stop` | If true, BLE stays advertising after the manager stops. Useful when the app takes over BLE post-provisioning. |
 | `cleanup_delay_ms` | Grace period the manager observes between stop and protocomm teardown. 0 → 1000 ms. Min 100 ms. |
-| `wifi_conn_attempts` | STA connection attempts before CRED_FAIL. 0 → infinite (legacy default). A bounded value gives the manager a chance to report failure cleanly. |
+| `wifi_conn_attempts` | STA connection attempts before CRED_FAIL. 0 → retry forever (the default). A bounded value gives the manager a chance to report failure cleanly. |
 | `stop_after_success` | Stop the manager on CRED_SUCCESS even when `stop_provisioning_on_connect` is false (useful in MANUAL mode). Ignored while reboot-on-success is active — the reboot supersedes any in-place stop. |
 | `disable_reboot_on_provisioning_success` | **Default false** (reboot enabled). Set true only when the app handles the BLE/Wi-Fi handoff itself. See [Reboot on successful provisioning](../provisioning/ble-gatt.md#reboot-on-successful-provisioning). |
 | `reboot_max_wait_ms` | Backstop window after CRED_SUCCESS before the forced reboot, in ms. 0 → 15000 ms. Must comfortably exceed the client's status-poll interval (~5 s for Espressif's SDK) plus associate + DHCP, or the client can report a false failure. Ignored when `disable_reboot_on_provisioning_success` is true. |

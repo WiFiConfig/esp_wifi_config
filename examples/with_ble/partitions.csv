@@ -1,0 +1,8 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+# A 1984 KB app: the whole of a 2 MB flash after the bootloader, partition
+# table, NVS and PHY data. SINGLE_APP_LARGE's 1.5 MB is enough for BLE
+# provisioning on the ESP32 and S3, but not on the ESP32-C5 (~1.5 MB on
+# ESP-IDF 5.5.7).
+nvs,      data, nvs,     0x9000,  0x6000,
+phy_init, data, phy,     0xf000,  0x1000,
+factory,  app,  factory, 0x10000, 0x1F0000,

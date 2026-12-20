@@ -33,6 +33,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "esp_log.h"
+#include "esp_wifi.h"
 #include "nvs_flash.h"
 #include "esp_wifi_config.h"
 
@@ -254,6 +255,25 @@ static void on_wifi_got_ip(void *arg, esp_event_base_t base, int32_t event_id, v
 }
 
 // ============================================================================
+// WiFi status after deinit
+// ============================================================================
+
+// wifi_cfg_deinit(false) leaves WiFi up but frees WiFi Config's state, so
+// wifi_cfg_is_connected() and wifi_cfg_get_status() have nothing to report
+// from afterwards. Ask the WiFi driver instead: it is still the app's.
+static void log_wifi_status(const char *suffix)
+{
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+        // Same scale as wifi_status_t.quality: -100 dBm -> 0 %, -50 dBm -> 100 %.
+        int quality = ap.rssi <= -100 ? 0 : ap.rssi >= -50 ? 100 : 2 * (ap.rssi + 100);
+        ESP_LOGI(TAG, "WiFi: %s (%d%%) | %s", (const char *)ap.ssid, quality, suffix);
+    } else {
+        ESP_LOGW(TAG, "WiFi not connected | %s", suffix);
+    }
+}
+
+// ============================================================================
 // Main
 // ============================================================================
 
@@ -340,6 +360,9 @@ void app_main(void)
     // WIFI_CFG_DEFAULTS put there, and GCC warns (-Woverride-init).
     snprintf(config.default_ap.ssid, sizeof(config.default_ap.ssid),
              "ESP_{id}");
+    // The library's HTTP server stays up after provisioning (WIFI_HTTP_FULL),
+    // so give Improv clients a link to it. Unset = no URL is sent.
+    config.improv.redirect_url = "http://{ip}";
 
     ret = wifi_cfg_init(&config);
     if (ret != ESP_OK) {
@@ -381,18 +404,10 @@ void app_main(void)
 
     ESP_LOGI(TAG, "");
     ESP_LOGI(TAG, "App is now advertising its own BLE service (0xAA00).");
-    ESP_LOGI(TAG, "The WiFi Config's 0xFFE0 service is gone.");
+    ESP_LOGI(TAG, "The WiFi Config's Improv service is gone.");
 
     while (1) {
-        if (wifi_cfg_is_connected()) {
-            wifi_status_t status;
-            if (wifi_cfg_get_status(&status) == ESP_OK) {
-                ESP_LOGI(TAG, "WiFi: %s (%d%%) | BLE: app service active",
-                         status.ssid, status.quality);
-            }
-        } else {
-            ESP_LOGW(TAG, "WiFi not connected | BLE: app service active");
-        }
+        log_wifi_status("BLE: app service active");
         vTaskDelay(pdMS_TO_TICKS(10000));
     }
 
@@ -406,15 +421,7 @@ void app_main(void)
         // Wait for scan to complete, then pause before the next round
         vTaskDelay(pdMS_TO_TICKS(SCAN_DURATION_MS + 5000));
 
-        if (wifi_cfg_is_connected()) {
-            wifi_status_t status;
-            if (wifi_cfg_get_status(&status) == ESP_OK) {
-                ESP_LOGI(TAG, "WiFi: %s (%d%%) | Restarting scan...",
-                         status.ssid, status.quality);
-            }
-        } else {
-            ESP_LOGI(TAG, "WiFi not connected | Restarting scan...");
-        }
+        log_wifi_status("Restarting scan...");
     }
 #endif
 }

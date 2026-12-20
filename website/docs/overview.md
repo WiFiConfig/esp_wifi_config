@@ -29,7 +29,7 @@ ESP WiFi Config is a WiFi configuration component for ESP-IDF that handles multi
 
 ## Supported Targets
 
-ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6
+ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, ESP32-C6
 
 The ESP32-H2 has no WiFi radio and is not a target for this library.
 
@@ -62,11 +62,12 @@ The ESP32-H2 has no WiFi radio and is not a target for this library.
 │  │                 └─────────────────────────┘                    │  │
 │  └────────────────────────────────────────────────────────────────┘  │
 └──────────────────────────────────────────────────────────────────────┘
-         │                              │
-         │ events                       │ requests
-         ▼                              ▼
+         │                              ▲
+         │ events (WIFI_CFG_EVENT on    │ wifi_cfg_* API calls
+         │ the default event loop)      │
+         ▼                              │
 ┌──────────────────────────────────────────────────────────────────────┐
-│                             ESP_BUS                                  │
+│                           Your application                           │
 └──────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -74,7 +75,7 @@ All configuration interfaces feed into the same core API. Your application handl
 
 ## Dependencies
 
-- **ESP-IDF** >= 5.4 (was 5.0 in 0.0.x; the Network Provisioning integration in 0.1.0 needs 5.4+)
+- **ESP-IDF** >= 5.4
 - **cJSON** — JSON parsing (included in ESP-IDF)
 - **mbedTLS** — Base64 for Basic Auth (included in ESP-IDF)
 
@@ -82,5 +83,5 @@ All configuration interfaces feed into the same core API. Your application handl
 
 - [Getting Started](./getting-started.md) — Install the component and build your first project
 - [AI Integration Guide](./ai-integration-guide.md) — For AI coding assistants: how to integrate this library
-- [Provisioning Modes](./provisioning/modes.md) — Understand when and how provisioning interfaces activate
+- [Provisioning Overview](./provisioning/modes.md) — The provisioning methods (SoftAP, BLE, Improv WiFi) and when they run
 - [API Reference](./api/c-api.md) — Full C API documentation

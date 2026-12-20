@@ -45,7 +45,7 @@ and showed no resource benefit from switching. See the
 - **Custom variable store** — application key/value settings flow through every provisioning interface
 - **Event-driven** on ESP-IDF's default event loop under `WIFI_CFG_EVENT` (connected, disconnected, got IP, provisioning started/stopped)
 
-**Targets:** ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C6
+**Targets:** ESP32, ESP32-S2, ESP32-S3, ESP32-C3, ESP32-C5, ESP32-C6
 
 ## Provisioning Methods
 
@@ -126,6 +126,10 @@ Fix, in order of preference:
    ```
 
    The library **enforces** this at build time: compiling the BLE provisioning backend on ESP-IDF 5.5.3 with `CONFIG_BT_NIMBLE_HS_FLOW_CTRL` still enabled raises a `#error` pointing here.
+
+### ESP32-C5 on ESP-IDF before 5.5 — BLE-time scans are 2.4 GHz only
+
+Before ESP-IDF 5.5, the ESP32-C5 cannot finish a 5 GHz scan while Bluetooth is running (Espressif IDFGH-15407). With BLE provisioning (Network Provisioning BLE or Improv BLE) compiled in, the library limits scans to 2.4 GHz while BLE provisioning is running, restores the application's band mode afterwards, and prints a build warning. 5 GHz networks entered by hand still connect. **Build against ESP-IDF 5.5 or newer** to scan both bands. See [BLE Provisioning docs](https://wificonfig.com/docs/provisioning/ble-gatt#esp32-c5-on-esp-idf-before-55).
 
 ### Reboot after successful BLE provisioning
 
@@ -220,9 +224,8 @@ server come up when no networks are saved or every saved network fails.
 
 Full documentation is available at **[wificonfig.com](https://wificonfig.com)**:
 
-- [esp_bus Migration](ESP_BUS_MIGRATION.md) — quick reference for apps upgrading off the event bus
 - [Getting Started](https://wificonfig.com/docs/getting-started) — Installation and first project
-- [Provisioning Modes](https://wificonfig.com/docs/provisioning/modes) — Control when AP/BLE/Improv activate
+- [Provisioning Overview](https://wificonfig.com/docs/provisioning/modes) — The provisioning methods (SoftAP, BLE, Improv WiFi) and when they run
 - [API Reference](https://wificonfig.com/docs/api/c-api) — C API, REST API, BLE protocol, CLI
 - [Examples](https://wificonfig.com/docs/examples) — Complete example walkthroughs
 

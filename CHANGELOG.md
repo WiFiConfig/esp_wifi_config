@@ -5,7 +5,136 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
-## [Unreleased]
+## [0.5.0] — 2026-12-20 - Manual provisioning, ESP32-C5, Improv Serial over USB
+
+### Added
+
+- `wifi_cfg_start_provisioning()` / `wifi_cfg_stop_provisioning()`: public
+  start and stop for the provisioning session — every enabled interface
+  (SoftAP if `enable_ap`, BLE / Improv, the HTTP provisioning handlers) —
+  with `stop_provisioning_on_connect` and `provisioning_teardown_delay_ms`
+  applying as they do to an automatic start. This is the trigger
+  `WIFI_PROV_MANUAL` always promised, and the way to re-provision after
+  `wifi_cfg_factory_reset()` without restarting. Both are asynchronous (the
+  work runs on the library's task) and cancel a pending teardown delay. The
+  internal functions that previously had these names are now
+  `wifi_cfg_prov_orchestrate_start()` / `_stop()`; code that declared the
+  private symbols itself now gets the public `esp_err_t` versions.
+- `wifi_cfg_config_t.sta_min_auth_mode`: opt-in to joining WEP and WPA(v1)
+  networks (#6). Left at zero (the default) nothing changes: ESP-IDF demands
+  WPA2 or better for any password of 8+ characters, so such routers are
+  skipped with disconnect reason 211. `WIFI_AUTH_WPA_PSK` allows WPA(v1),
+  `WIFI_AUTH_WEP` allows WEP too; open networks are unaffected. Lowering it
+  weakens downgrade protection, and the first connect made by the BLE
+  provisioning manager is not covered. `wifi_cfg_init()` rejects
+  out-of-range values.
+- ESP32-C5 support. `esp32c5` is a component target, and Improv device info
+  and the BLE provisioning version string report the chip. Scans on the C5
+  wait up to 25 s instead of 10 s, since an all-band scan can spend that long
+  on passive 5 GHz/DFS channels. On ESP-IDF before 5.5 with BLE provisioning
+  compiled in, a C5 scan cannot finish 5 GHz while Bluetooth is running
+  (Espressif IDFGH-15407): while BLE is active, `wifi_cfg_scan()` and the BLE
+  provisioning session limit the radio to 2.4 GHz and restore the
+  application's band mode afterwards, and the build prints a warning. 5 GHz
+  networks entered by hand still connect. ESP-IDF 5.5+ scans both bands.
+- Improv Serial on the chip's built-in USB port
+  (`CONFIG_WIFI_CFG_IMPROV_SERIAL_USB_SERIAL_JTAG`, default on). On chips
+  with a USB-Serial-JTAG port (ESP32-S3, C3, C5, C6), Improv Serial answers on
+  that port while a computer is connected to it, and on the configured UART
+  otherwise. "Connected" means the port is receiving USB start-of-frame
+  packets from a host; a charger or power bank does not count. The port is
+  chosen when provisioning opens and re-checked four times a second while it
+  stays open, and Improv moves if the answer changes. Boards such as the Seeed
+  XIAO, M5StickC S3 and LilyGO T-Display S3 wire their USB connector only to
+  the built-in port, so ESP Web Tools could flash them over the cable but not
+  provision them. Turn the option off if the application uses the built-in
+  USB port for something else while provisioning is open, or to keep Improv on
+  the UART on a board with both ports connected to a computer. With it on,
+  ESP-IDF's USB connection monitor runs a small check every FreeRTOS tick; it
+  is already present whenever the console uses the USB port, which is the
+  ESP-IDF default on these chips (as the secondary console). ESP32 and
+  ESP32-S2 are UART only. Arduino builds are unchanged and use the configured
+  `Stream`.
+
+### Changed
+
+- **Breaking:** Improv no longer sends a redirect URL unless one is
+  configured. The new `wifi_cfg_improv_config_t.redirect_url` (default NULL)
+  is sent after Send WiFi Settings succeeds and in the serial Request Current
+  State reply, over BLE and Serial alike; the first `{ip}` becomes the
+  station IPv4 address and the rest is literal (`"http://{ip}:8080/setup"`,
+  `"http://mydevice.local/"`). Previously `"http://<ip>"` was always sent,
+  so clients showed a link even on firmware with no HTTP server. Firmware
+  that wants the old link sets `redirect_url = "http://{ip}"`. A URL too long
+  for the transport's reply payload (on BLE, the negotiated MTU) is now
+  omitted with a warning instead of reaching the client truncated. See
+  `MIGRATION.md`.
+- Improv Serial holds its port only while provisioning is open (ESP-IDF).
+  The UART driver used to be installed by `wifi_cfg_init()` and never
+  removed. Now the driver for the chosen port is installed when provisioning
+  opens and removed when it closes, and on `wifi_cfg_deinit()`. If the
+  application had already installed that driver itself, Improv uses it as it
+  is, including its baud rate, and leaves it installed. An application that
+  relied on the library's UART driver being present after `wifi_cfg_init()`
+  or after provisioning closes now has to install the driver itself. On
+  UART1 or UART2, whose pins the application routes, Improv keeps a driver
+  it installed, because removing it would undo that routing.
+
+### Fixed
+
+- The SoftAP never stopped after re-provisioning (#7). An application that
+  reset with `wifi_cfg_disconnect()` + `wifi_cfg_factory_reset()` +
+  `wifi_cfg_start_ap()` got an AP that was not part of a provisioning
+  session, so `stop_provisioning_on_connect` never tore it down. Use
+  `wifi_cfg_start_provisioning()` instead. `wifi_cfg_start_ap()` keeps its
+  behaviour — the AP it starts belongs to the application — and is now
+  documented that way; the docs that named it as the `WIFI_PROV_MANUAL`
+  trigger now name `wifi_cfg_start_provisioning()`.
+- Improv Serial RPC 0x02 ran Identify. That is its meaning only on BLE; on
+  serial it is Request current state, which flashers poll. Every poll fired
+  `on_identify` and sent an empty Identify result, and the state packet the
+  client wanted came only as a side effect of clearing the error state. It
+  now answers with the current state and, once provisioned, an RPC result
+  carrying the device URL, and leaves the error state as it is. BLE's 0x02 is
+  unchanged.
+- A Wi-Fi scan that timed out was left running, so its late scan-done event
+  could arrive during the next scan and end that request's wait early. A
+  timed-out scan is now stopped.
+- The `with_improv` example builds for the ESP32-C6. With Bluedroid it
+  overflowed the 1.5 MB app partition by about 116 KB; it now uses NimBLE on
+  the C6, as it already did on the C5. CI builds the examples for the C6.
+- Improv Serial no longer re-routes the console UART's pins (ESP-IDF). With
+  Improv on UART0, it routed UART0 to its default pins even when UART0 was
+  the console, which moved a console configured on custom pins.
+- Improv Serial and the ESP-IDF console can share a port (ESP-IDF). The
+  console writes straight to the port unless it is routed through a driver,
+  so with the console on Improv's UART (UART0 for both by default) a log line
+  could land in the middle of an Improv frame. Now, when Improv installs the
+  driver for a port the console also uses (the console UART, or
+  USB-Serial-JTAG as primary or secondary console), it routes console output
+  through that driver while it holds it and switches it back when it releases
+  it. Each Improv frame goes out whole, and log lines fall between frames,
+  where Improv clients such as ESP Web Tools skip them. Boot and panic
+  messages still bypass the driver. The console no longer has to be disabled
+  or moved; `CONFIG_ESP_CONSOLE_NONE` or a console on another port remain the
+  options for a port that carries only Improv frames. The
+  `WIFI_CFG_ENABLE_IMPROV_SERIAL` Kconfig help, which said nothing about the
+  console before, now describes this.
+- After `wifi_cfg_deinit()` on a NimBLE stack the application owns
+  (service-only mode), the board still answered active scans with the
+  library's name: the scan response holding `ESP32-WiFi-xxxxxx` stayed in the
+  controller, so an app that set only its own advertising data (as
+  `examples/with_ble_deinit` does) showed up on phones under the library's
+  name. Deinit also set the GAP device name to the library's name. Deinit now
+  clears the scan response and restores the GAP name the application had
+  before `wifi_cfg_init()`.
+- `examples/with_ble_deinit` printed "WiFi not connected" every 10 s while
+  connected. After `wifi_cfg_deinit()` the library's status calls have no
+  state to report from, so the example now asks the WiFi driver, and prints
+  the `WiFi: <ssid> (<quality>%)` line its README shows. Its log also named a
+  `0xFFE0` service that no longer exists; it now says the Improv service.
+- `examples/basic` README gave the setup network as "ESP32-Setup". The
+  example names it `ESP_XXXXXX` from the board's MAC address.
 
 ## [0.4.1] — 2026-09-19 - BLE credential persistence
 

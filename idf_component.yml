@@ -1,4 +1,4 @@
-version: "0.4.1"
+version: "0.5.0"
 description: WiFi Config component with multi-network support, auto-reconnect, SoftAP captive portal, REST API, and ESP-IDF Network Provisioning over BLE
 url: https://github.com/WiFiConfig/esp_wifi_config
 repository: https://github.com/WiFiConfig/esp_wifi_config.git
@@ -22,6 +22,7 @@ targets:
   - esp32s2
   - esp32s3
   - esp32c3
+  - esp32c5
   - esp32c6
 
 dependencies:

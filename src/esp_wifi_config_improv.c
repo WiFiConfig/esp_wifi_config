@@ -15,6 +15,7 @@
 
 #include "esp_wifi_config_improv.h"
 #include "esp_wifi_config_priv.h"
+#include "esp_wifi_config_redirect_url.h"
 #include "esp_log.h"
 #include "esp_chip_info.h"
 #include <string.h>
@@ -155,11 +156,14 @@ static void send_rpc_result(uint8_t cmd_id, const uint8_t *payload, size_t paylo
 }
 
 // Pending WiFi settings response callback — used to send the RPC result
-// asynchronously after the connection succeeds or fails.
+// asynchronously after the connection succeeds or fails — and the payload
+// budget of the transport the RPC arrived on, so the deferred reply is held
+// to the same limit as an immediate one.
 static improv_response_cb_t s_pending_wifi_cb = NULL;
+static size_t s_pending_wifi_max_payload = 0;
 
 static void handle_send_wifi_settings(const uint8_t *data, size_t len,
-                                      improv_response_cb_t cb)
+                                      improv_response_cb_t cb, size_t max_payload)
 {
     // Parse: [ssid_len, ssid..., password_len, password...]
     if (len < 1) {
@@ -197,6 +201,7 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
 
     // Store the response callback for async delivery on connect/fail
     s_pending_wifi_cb = cb;
+    s_pending_wifi_max_payload = max_payload;
 
     // Add network + connect via public API (non-blocking)
     wifi_network_t net = {0};
@@ -212,6 +217,56 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
     wifi_cfg_connect(ssid);
 
     // Response is sent from wifi_cfg_improv_on_got_ip / _on_disconnected
+}
+
+/**
+ * Send an RPC result for @p cmd_id carrying the device's redirect URL -- the
+ * shape both SEND_WIFI_SETTINGS and serial's GET_CURRENT_STATE answer with
+ * once provisioned.
+ *
+ * The URL comes from config.improv.redirect_url, with "{ip}" expanded. With no
+ * template, or one whose expansion does not fit this transport's payload, the
+ * result carries zero strings -- the spec's "no redirect URL" -- rather than a
+ * truncated link.
+ */
+static void send_redirect_url(uint8_t cmd_id, improv_response_cb_t cb,
+                              size_t max_payload)
+{
+    size_t cap = IMPROV_RPC_MAX_PAYLOAD;
+    if (max_payload > 0 && max_payload < cap) cap = max_payload;
+
+    /* [len][url...] plus the helper's NUL, which is not sent. The URL may use
+     * every payload byte but the length byte, so out_size = cap leaves exactly
+     * cap - 1 for it. */
+    uint8_t payload[IMPROV_RPC_MAX_PAYLOAD + 1];
+    wifi_status_t status;
+    wifi_cfg_get_status(&status);
+    const char *tmpl = g_wifi_cfg ? g_wifi_cfg->config.improv.redirect_url : NULL;
+    size_t n = wcfg_redirect_url_build(tmpl, status.ip, (char *)payload + 1, cap);
+    if (n == 0 && tmpl && *tmpl) {
+        ESP_LOGW(TAG, "redirect_url too long");
+    }
+    payload[0] = (uint8_t)n;
+
+    send_rpc_result(cmd_id, payload, n ? n + 1 : 0, cb);
+}
+
+/**
+ * Serial RPC 0x02, Request current state: answered with a Current State
+ * packet and, if provisioned, an RPC result carrying the redirect URL. A
+ * query, so it leaves the error state alone and fires nothing on the
+ * application side.
+ */
+static void handle_get_current_state(improv_response_cb_t cb, size_t max_payload)
+{
+    ESP_LOGD(TAG, "RPC: Get Current State");
+
+    uint8_t state = (uint8_t)s_state;
+    cb(IMPROV_SERIAL_TYPE_CURRENT_STATE, &state, 1);
+
+    if (s_state == IMPROV_STATE_PROVISIONED) {
+        send_redirect_url(IMPROV_RPC_GET_CURRENT_STATE, cb, max_payload);
+    }
 }
 
 static void handle_identify(improv_response_cb_t cb)
@@ -254,6 +309,7 @@ static void handle_get_device_info(improv_response_cb_t cb)
         case CHIP_ESP32S2: chip_variant = "ESP32-S2"; break;
         case CHIP_ESP32S3: chip_variant = "ESP32-S3"; break;
         case CHIP_ESP32C3: chip_variant = "ESP32-C3"; break;
+        case CHIP_ESP32C5: chip_variant = "ESP32-C5"; break;
         case CHIP_ESP32H2: chip_variant = "ESP32-H2"; break;
         case CHIP_ESP32C6: chip_variant = "ESP32-C6"; break;
         default:           chip_variant = "ESP32";    break;
@@ -287,7 +343,7 @@ static const char *auth_mode_str(wifi_auth_mode_t auth)
 }
 
 static void handle_get_wifi_networks(improv_response_cb_t cb,
-                                     improv_rpc_style_t style, size_t max_payload)
+                                     improv_transport_t transport, size_t max_payload)
 {
     ESP_LOGI(TAG, "RPC: Get WiFi Networks (scan)");
 
@@ -309,7 +365,7 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
 
     /*
      * The two specifications disagree here, so the transport says which it
-     * wants. See improv_rpc_style_t in the header for both quotes and for why
+     * wants. See improv_transport_t in the header for both quotes and for why
      * the difference matters more on serial than it looks.
      */
     uint8_t payload[IMPROV_RPC_MAX_PAYLOAD];
@@ -342,7 +398,7 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
                       + 1 + strlen(rssi_str)
                       + 1 + strlen(auth_str);
 
-        if (style == IMPROV_RPC_STYLE_CHUNKED) {
+        if (transport == IMPROV_TRANSPORT_SERIAL) {
             /* One response per network. Three strings each, so a response is
              * a few dozen bytes and no amount of neighbours can overflow the
              * frame that carries it. */
@@ -369,13 +425,13 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
         sent++;
     }
 
-    if (style == IMPROV_RPC_STYLE_SINGLE && sent < count) {
+    if (transport == IMPROV_TRANSPORT_BLE && sent < count) {
         ESP_LOGW(TAG, "scan response carries %u of %u networks: %u payload "
                       "bytes is all this link can deliver in one response",
                  (unsigned)sent, (unsigned)count, (unsigned)cap);
     }
 
-    if (style == IMPROV_RPC_STYLE_CHUNKED) {
+    if (transport == IMPROV_TRANSPORT_SERIAL) {
         /* "The final response (or the first if no networks are found) will
          * have 0 strings in the body." A client cannot otherwise tell the end
          * of the list from a slow radio. */
@@ -393,7 +449,7 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
 
 void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
                                 improv_response_cb_t response_cb,
-                                improv_rpc_style_t style, size_t max_payload)
+                                improv_transport_t transport, size_t max_payload)
 {
     if (!data || len < 2) {
         wifi_cfg_improv_set_error(IMPROV_ERROR_INVALID_RPC);
@@ -410,12 +466,20 @@ void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
 
     const uint8_t *cmd_data = data + 2;
 
+    /* Serial's 0x02 is a state poll, not BLE's Identify. Answered before the
+     * error is cleared: clearing it broadcasts a state packet of its own, and
+     * a poll should report the error state rather than reset it. */
+    if (transport == IMPROV_TRANSPORT_SERIAL && cmd_id == IMPROV_RPC_GET_CURRENT_STATE) {
+        handle_get_current_state(response_cb, max_payload);
+        return;
+    }
+
     // Clear previous error
     wifi_cfg_improv_set_error(IMPROV_ERROR_NONE);
 
     switch (cmd_id) {
         case IMPROV_RPC_SEND_WIFI_SETTINGS:
-            handle_send_wifi_settings(cmd_data, data_len, response_cb);
+            handle_send_wifi_settings(cmd_data, data_len, response_cb, max_payload);
             break;
 
         case IMPROV_RPC_IDENTIFY:
@@ -427,7 +491,7 @@ void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
             break;
 
         case IMPROV_RPC_GET_WIFI_NETWORKS:
-            handle_get_wifi_networks(response_cb, style, max_payload);
+            handle_get_wifi_networks(response_cb, transport, max_payload);
             break;
 
         default:
@@ -448,18 +512,8 @@ void wifi_cfg_improv_on_got_ip(void)
 
         // Send deferred RPC result with redirect URL
         if (s_pending_wifi_cb) {
-            wifi_status_t status;
-            wifi_cfg_get_status(&status);
-
-            char url[64];
-            snprintf(url, sizeof(url), "http://%s", status.ip);
-
-            uint8_t payload[128];
-            size_t poff = 0;
-            append_tlv_string(payload, sizeof(payload), &poff, url);
-
-            send_rpc_result(IMPROV_RPC_SEND_WIFI_SETTINGS, payload, poff,
-                            s_pending_wifi_cb);
+            send_redirect_url(IMPROV_RPC_SEND_WIFI_SETTINGS, s_pending_wifi_cb,
+                              s_pending_wifi_max_payload);
             s_pending_wifi_cb = NULL;
         }
     }
@@ -585,8 +639,8 @@ void wifi_cfg_improv_set_error(improv_error_t error) { (void)error; }
 void wifi_cfg_improv_register_state_cb(improv_state_change_cb_t cb) { (void)cb; }
 void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
                                 improv_response_cb_t response_cb,
-                                improv_rpc_style_t style, size_t max_payload) {
-    (void)data; (void)len; (void)response_cb; (void)style;
+                                improv_transport_t transport, size_t max_payload) {
+    (void)data; (void)len; (void)response_cb; (void)transport;
     (void)max_payload;
 }
 

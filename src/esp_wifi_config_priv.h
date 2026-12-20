@@ -7,6 +7,7 @@
 
 #include "esp_wifi_config.h"
 #include "esp_wifi_config_platform.h"
+#include "esp_idf_version.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
 #include "esp_event.h"
@@ -91,6 +92,17 @@ extern "C" {
 #define WIFI_CFG_HAS_BLE_PROVISIONING 1
 #endif
 
+/* ESP-IDF before 5.5 can time out when ESP32-C5 scans 5 GHz channels while
+ * Bluetooth is active (IDFGH-15407). Keep the compatibility behavior in one
+ * compile-time predicate so fixed SDKs retain full dual-band scanning. */
+#if defined(CONFIG_IDF_TARGET_ESP32C5) && \
+    ESP_IDF_VERSION < ESP_IDF_VERSION_VAL(5, 5, 0) && \
+    defined(WIFI_CFG_HAS_BLE_PROVISIONING)
+#define WIFI_CFG_C5_BLE_SCAN_WORKAROUND 1
+#else
+#define WIFI_CFG_C5_BLE_SCAN_WORKAROUND 0
+#endif
+
 /* WIFI_CFG_DEFAULT_AP_* now live in the public header: WIFI_CFG_DEFAULTS
  * expands in the caller's TU and has to be able to name them. */
 #define WIFI_CFG_DEFAULT_BLE_DEVICE_NAME "ESP32-WiFi-{id}"
@@ -172,6 +184,8 @@ typedef enum {
     WM_INT_EVT_AP_STA_CONN,         // Client connected to AP
     WM_INT_EVT_TEARDOWN_TIMER,      // Provisioning teardown delay expired
     WM_INT_EVT_PROV_BLE_RESTART,    // Restart prov mgr after BLE disconnect (IDF NimBLE workaround)
+    WM_INT_EVT_START_PROVISIONING,  // wifi_cfg_start_provisioning() from an app task
+    WM_INT_EVT_STOP_PROVISIONING,   // wifi_cfg_stop_provisioning() from an app task
     WM_INT_EVT_STOP,                // Stop task
 } wifi_cfg_internal_evt_t;
 
@@ -371,11 +385,14 @@ static inline esp_err_t wifi_cfg_ap_reassert(const char *why) { (void)why; retur
 // Provisioning Orchestration
 // =============================================================================
 
-// Start all enabled provisioning interfaces (AP + BLE) per config
-void wifi_cfg_start_provisioning(void);
+// Start all enabled provisioning interfaces (AP + BLE) per config. Manager
+// task context only; the public wifi_cfg_start_provisioning() posts
+// WM_INT_EVT_START_PROVISIONING to get here.
+void wifi_cfg_prov_orchestrate_start(void);
 
-// Stop all provisioning interfaces, transition HTTP per post-prov mode
-void wifi_cfg_stop_provisioning(void);
+// Stop all provisioning interfaces, transition HTTP per post-prov mode.
+// Manager task context only, as above.
+void wifi_cfg_prov_orchestrate_stop(void);
 
 
 // =============================================================================

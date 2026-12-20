@@ -73,8 +73,8 @@ Two more things become yours in this flow, both silent when wrong:
 
 - **`max_uri_handlers` must leave room for the library's routes.**
   `HTTPD_DEFAULT_CONFIG()` allows 8; the library registers about 22 between the
-  REST API, the Web UI and the captive-portal probes. As of 0.2.1 an
-  undersized server is reported — `"N of the API's routes could not be
+  REST API, the Web UI and the captive-portal probes. An undersized server
+  is reported — `"N of the API's routes could not be
   registered"` — rather than silently giving you an API that answers some
   paths and 404s the rest.
 - **`uri_match_fn` must be `httpd_uri_match_wildcard`** for the Web UI's
@@ -136,7 +136,7 @@ When `http_post_prov_mode = WIFI_HTTP_DISABLED`, the library also tries to fully
 | `WIFI_PROV_WHEN_UNPROVISIONED` | Auto-teardown after transition* | Deregister handlers only — your server stays running |
 | `WIFI_PROV_MANUAL` | Keep server alive; you call `wifi_cfg_stop_http()` explicitly* | Deregister handlers only |
 | `WIFI_PROV_ON_FAILURE` | Keep server alive (provisioning may restart) | Deregister handlers only |
-| `WIFI_PROV_ALWAYS` | Currently disabled — behaves like `WIFI_PROV_MANUAL` (see [Provisioning Modes](../provisioning/modes.md#modes)) | Deregister handlers only |
+| `WIFI_PROV_ALWAYS` | Currently disabled — behaves like `WIFI_PROV_MANUAL` (see [Provisioning Overview](../provisioning/modes.md#when-provisioning-starts)) | Deregister handlers only |
 
 \* **Reconnect constraint**: If `enable_ap = true` AND `on_reconnect_exhausted = WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` AND `max_reconnect_attempts > 0`, auto-teardown would be suppressed even in `WHEN_UNPROVISIONED`/`MANUAL` mode. This guard is **currently dormant** because `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is itself disabled — auto-teardown runs normally regardless of the exhaustion-action config.
 

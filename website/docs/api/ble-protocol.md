@@ -17,13 +17,6 @@ For packet formats, security handshakes, protobuf field numbers, and Python
 recipes, see [BLE Wire Protocol](./ble-wire-protocol.md). For firmware setup,
 see [BLE Provisioning](../provisioning/ble-gatt.md).
 
-:::note Protocol migration
-The custom JSON-over-GATT service (`0xFFE0`, characteristics `0xFFE1`–`0xFFE3`)
-was removed in 0.1.0. These JSON extensions run inside an Espressif provisioning
-session; they do not restore that old service. See the
-[migration guide](https://github.com/WiFiConfig/esp_wifi_config/blob/main/MIGRATION.md).
-:::
-
 ## Library-specific endpoints {#library-specific-protocomm-endpoints}
 
 The backend creates these five characteristics before starting provisioning and
@@ -89,9 +82,8 @@ interface is currently active. It is separate from the standard `prov.cap` list.
 | `max_reconnect_attempts` | Number |
 | `saved_networks` | Number of stored networks |
 
-The mode is a **string**, so the 0.2.0 C enum renumbering did not change this
-endpoint's wire format. The field reports the configured mode; consult
-[Provisioning Modes](../provisioning/modes.md) for backend restrictions on behavior.
+The mode is a **string**, not the C enum's number. The field reports the configured mode; consult
+[Provisioning Overview](../provisioning/modes.md#when-provisioning-starts) for backend restrictions on behavior.
 
 ### Network info {#network-info}
 
@@ -131,16 +123,6 @@ IP assignment and delivery of the library's status event can lag the provisionin
 success event. A short bounded retry of `connected:false` is appropriate. Keep
 these reads inside the configured teardown/reboot window. Missing optional
 network details must not undo an already confirmed provisioning success.
-
-:::note Firmware history
-The handler existed in 0.1.0, but the characteristic was not created, making the
-endpoint unreachable. Commit
-[`8176b3d`](https://github.com/WiFiConfig/esp_wifi_config/commit/8176b3d)
-added the missing create call on August 12, 2026, included in 0.2.0.
-The test harness records the fix as
-[verified on hardware](https://github.com/WiFiConfig/test_harness/blob/main/rig/findings/library-prov-network-info-endpoint-is-never-created.md).
-This supersedes the former standalone specification's pending-verification note.
-:::
 
 ### Custom variables {#esp-wifi-config-vars-requestresponse-schema}
 
@@ -211,5 +193,5 @@ serialization, and must allocate its response with `malloc` for protocomm to fre
 
 The standard `prov-ctrl` Reset/Reprovision operations act on the provisioning
 manager. They do not erase the library's multi-network or custom-variable stores.
-Use the appropriate application/API operation for a factory reset; the former
-custom GATT management commands were not retained as equivalent BLE endpoints.
+Use the appropriate application/API operation for a factory reset; the library
+has no BLE endpoint for it.

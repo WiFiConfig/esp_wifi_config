@@ -429,7 +429,7 @@ typedef enum {
     /// must select a mode that works.
     WIFI_PROV_ON_FAILURE = 0,
     WIFI_PROV_WHEN_UNPROVISIONED, ///< Start only if no saved networks exist
-    WIFI_PROV_MANUAL,             ///< Only via explicit API call (e.g., button press)
+    WIFI_PROV_MANUAL,             ///< Only via wifi_cfg_start_provisioning() (e.g., button press)
     /// [DISABLED] Start provisioning at init regardless of state. Currently
     /// treated as WIFI_PROV_MANUAL — see the note in esp_wifi_config.c.
     ///
@@ -841,6 +841,26 @@ typedef struct {
     /// user to pick the right device from the BLE scan list.
     const char *ble_device_name;
     wifi_cfg_improv_identify_cb_t on_identify; ///< Optional identify callback
+    /// Redirect URL sent to the Improv client (BLE and Serial) once the
+    /// device has joined the network, and in the serial "request current
+    /// state" reply when already provisioned. Clients show it as a link.
+    ///
+    /// NULL (default) or "" → no URL is sent; clients show a plain
+    /// "connected" message. Set this only if the firmware serves something
+    /// at the address.
+    ///
+    /// The first `{ip}` is replaced with the station's IPv4 address in dotted
+    /// form; all other text is sent literally. Examples: `"http://{ip}"`,
+    /// `"http://{ip}:8080/setup"`, `"http://mydevice.local/"`. A URL that
+    /// does not fit the transport's reply payload is not sent (a warning is
+    /// logged) rather than truncated.
+    ///
+    /// Only the pointer is stored: the string must stay valid for as long as
+    /// Improv can run — use a string literal or a static buffer.
+    ///
+    /// Before 0.5.0 the library always sent `"http://<ip>"`; set
+    /// `"http://{ip}"` to keep that behaviour.
+    const char *redirect_url;
 } wifi_cfg_improv_config_t;
 
 /**
@@ -892,6 +912,28 @@ typedef struct {
     /// the only member that works — the other is [DISABLED]. Only ever
     /// consulted when `max_reconnect_attempts` is non-zero.
     wifi_reconnect_exhausted_action_t on_reconnect_exhausted;
+
+    // Station security
+    /// Weakest AP security the station will join, for networks saved with a
+    /// password. Default (zero) = WIFI_AUTH_OPEN, which leaves ESP-IDF's own
+    /// rule in place: a password of 8 or more characters demands WPA2-PSK or
+    /// better, so WEP and WPA(v1)-only routers are never joined (disconnect
+    /// reason 211, NO_AP_FOUND_IN_AUTHMODE_THRESHOLD). Set WIFI_AUTH_WPA_PSK
+    /// to also accept WPA(v1), or WIFI_AUTH_WEP to accept WEP as well. Any
+    /// other value is passed through as `sta.threshold.authmode`, so
+    /// WIFI_AUTH_WPA3_PSK raises the floor instead. Networks without a
+    /// password always connect with an OPEN threshold.
+    ///
+    /// @warning Lowering the floor weakens downgrade protection: a rogue AP
+    /// advertising the same SSID with WEP or WPA(v1) becomes joinable. Opt in
+    /// only for devices that must reach legacy routers.
+    ///
+    /// @note Applies to connections this library makes (the saved-network
+    /// sequence and wifi_cfg_connect(), which covers SoftAP, Improv and CLI
+    /// provisioning). The first connect the ESP-IDF provisioning manager
+    /// makes during BLE provisioning uses its own STA config and is not
+    /// covered; later reconnects to that network are.
+    wifi_auth_mode_t sta_min_auth_mode;
 
     // Provisioning lifecycle
     /// Controls when provisioning interfaces (AP/BLE) start. Defaults to
@@ -1237,6 +1279,56 @@ esp_err_t wifi_cfg_get_var(const char *key, char *value, size_t max_len);
 esp_err_t wifi_cfg_del_var(const char *key);
 
 // =============================================================================
+// Provisioning API
+// =============================================================================
+
+/**
+ * @brief Start provisioning
+ *
+ * Starts every enabled provisioning interface — the SoftAP if `enable_ap`,
+ * the BLE interface (ESP-IDF provisioning or Improv BLE) and Improv Serial
+ * if compiled in, and the HTTP provisioning handlers — and marks
+ * provisioning active, so `stop_provisioning_on_connect` and
+ * `provisioning_teardown_delay_ms` tear it all down once the STA gets an IP.
+ * This is the call for WIFI_PROV_MANUAL, and for re-entering provisioning
+ * after wifi_cfg_factory_reset(), which does not restart it on its own.
+ *
+ * Contrast wifi_cfg_start_ap(): that starts an application-owned AP which the
+ * provisioning lifecycle never stops. An AP that is already up when this is
+ * called is adopted and stopped along with the rest.
+ *
+ * Asynchronous: the work runs on the library's task, which posts
+ * WIFI_CFG_EVENT_PROVISIONING_STARTED when it is done. A no-op if
+ * provisioning is already active, except that it cancels a pending
+ * `provisioning_teardown_delay_ms` teardown.
+ *
+ * @code{.c}
+ * // "Forget WiFi" button
+ * wifi_cfg_disconnect();
+ * wifi_cfg_factory_reset();
+ * wifi_cfg_start_provisioning();
+ * @endcode
+ *
+ * @return ESP_OK once queued; ESP_ERR_INVALID_STATE if not initialised (or
+ *         deinitialising); ESP_ERR_TIMEOUT if the library's queue is full
+ */
+esp_err_t wifi_cfg_start_provisioning(void);
+
+/**
+ * @brief Stop provisioning
+ *
+ * Stops every provisioning interface started by wifi_cfg_start_provisioning()
+ * or by `provisioning_mode`, applies `http_post_prov_mode`, and cancels a
+ * pending `provisioning_teardown_delay_ms` teardown. Asynchronous, like
+ * wifi_cfg_start_provisioning(); WIFI_CFG_EVENT_PROVISIONING_STOPPED marks
+ * completion. A no-op if provisioning is not active.
+ *
+ * @return ESP_OK once queued; ESP_ERR_INVALID_STATE if not initialised (or
+ *         deinitialising); ESP_ERR_TIMEOUT if the library's queue is full
+ */
+esp_err_t wifi_cfg_stop_provisioning(void);
+
+// =============================================================================
 // SoftAP API
 // =============================================================================
 
@@ -1244,6 +1336,11 @@ esp_err_t wifi_cfg_del_var(const char *key);
  * @brief Start SoftAP
  * 
  * Starts the SoftAP. It can run alongside station mode.
+ *
+ * The AP belongs to the application: it is not part of a provisioning
+ * session, so `stop_provisioning_on_connect` never stops it — call
+ * wifi_cfg_stop_ap(). To bring the AP up *as provisioning* (torn down on
+ * connect), call wifi_cfg_start_provisioning() with `enable_ap` set.
  * 
  * @param config Config to use for this run, or NULL for the saved one
  * @return ESP_OK on success
@@ -1438,6 +1535,8 @@ esp_err_t wifi_cfg_scan(wifi_scan_result_t *results, size_t max_count, size_t *c
  *
  * Erases everything in NVS: networks, variables, AP config and auth
  * credentials. Restart afterwards, or call wifi_cfg_deinit() and init again.
+ * To re-provision without either, call wifi_cfg_start_provisioning(); this
+ * function does not start provisioning on its own.
  *
  * @return ESP_OK on success
  */

@@ -57,7 +57,7 @@ nothing here:
 | `max_reconnect_attempts` | 0 | 0 = retry forever |
 
 Override only what you need — but you must start from the macro, because
-`wifi_cfg_init()` no longer patches fields left at zero:
+`wifi_cfg_init()` does not patch fields left at zero:
 
 ```c
 wifi_cfg_init(&(wifi_cfg_config_t){
@@ -89,12 +89,12 @@ After a successful connection is lost (post-connect disconnect), the library ret
 | `on_reconnect_exhausted` | Behavior |
 |---|---|
 | `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` | Reboot the device via `esp_restart()`. **The default**, and the zero value. |
-| `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` | **Disabled** — kept in the API for compatibility; currently treated as "continue retrying indefinitely" (equivalent to `max_reconnect_attempts = 0`). |
+| `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` | **Disabled** — currently treated as "continue retrying indefinitely" (equivalent to `max_reconnect_attempts = 0`). |
 
 Set `max_reconnect_attempts = 0` for infinite retries (never exhausted).
 
 :::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is disabled
-The re-enter-provisioning path called `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails if the app already owns the BLE stack. The library now logs a warning, resets the counter, and falls through to normal exponential-backoff retry. Use `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` or leave `max_reconnect_attempts = 0` to retry indefinitely. See [MIGRATION.md](https://github.com/WiFiConfig/esp_wifi_config/blob/main/MIGRATION.md).
+The re-enter-provisioning path called `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails if the app already owns the BLE stack. The library logs a warning, resets the counter, and falls through to normal exponential-backoff retry. Use `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` or leave `max_reconnect_attempts = 0` to retry indefinitely.
 :::
 
 ### Counter Semantics

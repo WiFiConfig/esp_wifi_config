@@ -21,7 +21,7 @@ jobs:
           - {target: esp32s3, example: MultiNetwork}
           - {target: esp32s3, example: CustomVariables}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-arduino-cli@v2
       - name: Install stock core
         run: |
@@ -59,7 +59,7 @@ jobs:
         target: [esp32, esp32s3, esp32c3, esp32c6]
         example: [NimBLEProvisioning, NimBLEImprov]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: arduino/setup-arduino-cli@v2
       - name: Install pinned core and optional BLE host
         run: |
@@ -75,8 +75,8 @@ jobs:
   platformio:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - run: pip install platformio

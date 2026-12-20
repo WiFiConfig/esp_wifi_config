@@ -1,0 +1,6 @@
+# ESP32 only (merged over sdkconfig.defaults when the target is esp32).
+# NimBLE plus Wi-Fi leaves the classic ESP32 short of IRAM: on ESP-IDF 5.5.7
+# the link overflows iram0_0_seg by ~0.5 KB. Moving FreeRTOS functions to
+# flash frees several KB, and is what ESP-IDF's own BLE provisioning example
+# (examples/provisioning/wifi_prov_mgr) does on this chip.
+CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y
