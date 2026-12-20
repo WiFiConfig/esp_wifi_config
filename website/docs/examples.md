@@ -59,8 +59,11 @@ BLE provisioning using ESP-IDF's official Wi-Fi Provisioning manager
 "ESP BLE Provisioning" mobile app (iOS / Android), the `esp_prov`
 Python tool, or any client built on the
 `esp-idf-provisioning-{android,ios}` SDKs. Requires
-`CONFIG_BT_ENABLED=y`, a NimBLE or Bluedroid host, and
-`CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` (BLE adds ~100 KB flash).
+`CONFIG_BT_ENABLED=y`, a NimBLE or Bluedroid host, and a larger app
+partition than the default 1 MB. The example ships a `partitions.csv` with a
+1984 KB app, because on the ESP32-C5 the image outgrows
+`CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE`'s 1.5 MB; on the ESP32, C6 and S3,
+`SINGLE_APP_LARGE` is enough.
 
 ---
 

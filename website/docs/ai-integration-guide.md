@@ -278,7 +278,7 @@ Build the sdkconfig from Q3 and Q5 answers:
 CONFIG_BT_ENABLED=y
 CONFIG_BT_NIMBLE_ENABLED=y                  # or CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144  # only if NimBLE
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y   # BLE adds ~100KB flash
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y   # BLE adds ~100KB flash; ESP32-C5 needs more, see Gotchas
 
 # === Network Provisioning BLE (if selected; mutually exclusive with Improv BLE) ===
 # Security version, PoP, and device-name template are set on
@@ -457,7 +457,7 @@ void app_main(void)
 1. **Must init NVS first**: Call `nvs_flash_init()` before `wifi_cfg_init()`. For robustness, handle `ESP_ERR_NVS_NO_FREE_PAGES` by erasing and re-initializing.
 2. **Events go to the default event loop** under the `WIFI_CFG_EVENT` base. Handlers run on the event loop task, not on the emitting task.
 3. **BLE requires Bluetooth enabled**: `CONFIG_BT_ENABLED=y` and either `CONFIG_BT_BLUEDROID_ENABLED=y` or `CONFIG_BT_NIMBLE_ENABLED=y`.
-4. **BLE needs larger partition table**: Use `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` when enabling BLE.
+4. **BLE needs larger partition table**: Use `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` when enabling BLE. On the ESP32-C5, BLE provisioning outgrows its 1.5 MB too; use a custom `partitions.csv` with a bigger `factory` app (the `with_ble` example uses 1984 KB). On the classic ESP32, NimBLE plus Wi-Fi can run out of IRAM; `CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y` frees several KB.
 5. **NimBLE needs stack size**: Set `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144` when using NimBLE.
 6. **Improv BLE works with both NimBLE and Bluedroid.**
 7. **Network Provisioning BLE and Improv BLE are mutually exclusive**: `CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING` and `CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE` cannot be enabled together — they each want to own the BLE GAP advertising and the host stack. Improv Serial is independent of BLE and remains safe alongside Network Provisioning.

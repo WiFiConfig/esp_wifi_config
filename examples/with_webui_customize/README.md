@@ -110,7 +110,7 @@ After initial flash, update only the frontend:
 python $IDF_PATH/components/littlefs/mklittlefs.py -c www -b 4096 -p 256 -s 524288 storage.bin
 
 # Flash only LittleFS partition (check offset in partition table)
-esptool.py --port /dev/ttyUSB0 write_flash 0x110000 storage.bin
+esptool.py --port /dev/ttyUSB0 write_flash 0x170000 storage.bin
 ```
 
 ## REST API Reference
@@ -175,5 +175,5 @@ await fetch('/api/wifi/connect', {
 |------|------|------|
 | nvs | data | 24KB |
 | phy_init | data | 4KB |
-| factory | app | 1MB |
+| factory | app | 1408KB |
 | storage | littlefs | 512KB |

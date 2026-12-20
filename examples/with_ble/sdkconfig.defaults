@@ -1,7 +1,9 @@
 CONFIG_IDF_TARGET="esp32s3"
 
-# Larger partition table for BLE (requires 4MB+ flash)
-CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
+# Larger app partition for BLE: 1984 KB, sized for a 2 MB flash. See
+# partitions.csv; SINGLE_APP_LARGE (1.5 MB) is too small on the ESP32-C5.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 
 # BLE Configuration
 CONFIG_BT_ENABLED=y

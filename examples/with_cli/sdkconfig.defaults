@@ -5,3 +5,6 @@ CONFIG_WIFI_CFG_ENABLE_CLI=y
 
 # ESP Console settings
 CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# 1.5 MB app partition: the console and CLI push the ESP32-C5 image past 1 MB
+CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y
