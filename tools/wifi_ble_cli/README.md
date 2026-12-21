@@ -14,7 +14,9 @@ for transport, protobuf, and security implementation details.
 The protocomm protocol modules from
 [esp-idf/tools/esp_prov](https://github.com/espressif/esp-idf/tree/release/v5.5/tools/esp_prov)
 are vendored under `./esp_prov/` so the tool is self-contained — no IDF
-checkout required at runtime.
+checkout required at runtime. They keep ESP-IDF's Apache-2.0 license
+(`esp_prov/LICENSE`) and carry local fixes, listed in
+[`esp_prov/VENDORED.md`](esp_prov/VENDORED.md).
 
 ## Installation
 

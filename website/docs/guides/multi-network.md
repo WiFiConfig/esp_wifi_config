@@ -89,12 +89,12 @@ After a successful connection is lost (post-connect disconnect), the library ret
 | `on_reconnect_exhausted` | Behavior |
 |---|---|
 | `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` | Reboot the device via `esp_restart()`. **The default**, and the zero value. |
-| `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` | **Disabled** — currently treated as "continue retrying indefinitely" (equivalent to `max_reconnect_attempts = 0`). |
+| `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` | **Deprecated, does nothing** — `wifi_cfg_init()` replaces it with `max_reconnect_attempts = 0` (retry indefinitely). |
 
 Set `max_reconnect_attempts = 0` for infinite retries (never exhausted).
 
-:::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is disabled
-The re-enter-provisioning path called `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails if the app already owns the BLE stack. The library logs a warning, resets the counter, and falls through to normal exponential-backoff retry. Use `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` or leave `max_reconnect_attempts = 0` to retry indefinitely.
+:::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is deprecated
+The re-enter-provisioning path would call `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails if the app already owns the BLE stack, so it was never enabled. It will be removed in 0.6.0. `wifi_cfg_init()` logs a warning and sets `max_reconnect_attempts = 0`. Use `WIFI_ON_RECONNECT_EXHAUSTED_RESTART`, or leave `max_reconnect_attempts = 0` to retry indefinitely.
 :::
 
 ### Counter Semantics
@@ -136,13 +136,14 @@ boot → evaluate provisioning_mode →
   │     ├── no saved networks → start provisioning
   │     └── has saved networks → try connect
   ├── WIFI_PROV_MANUAL → try connect only (user starts provisioning explicitly)
-  └── WIFI_PROV_ALWAYS → [DISABLED — treated as MANUAL] try connect only
+  └── WIFI_PROV_ALWAYS → [DEPRECATED — init replaces it with MANUAL]
 
 Post-connect disconnect:
   1. Auto-reconnect up to max_reconnect_attempts (0 = infinite)
   2. If exhausted → on_reconnect_exhausted action:
-     a. WIFI_ON_RECONNECT_EXHAUSTED_PROVISION → [DISABLED — keeps retrying]
-     b. WIFI_ON_RECONNECT_EXHAUSTED_RESTART → esp_restart()
+     a. WIFI_ON_RECONNECT_EXHAUSTED_RESTART → esp_restart()
+     b. WIFI_ON_RECONNECT_EXHAUSTED_PROVISION → [DEPRECATED — init sets
+        max_reconnect_attempts = 0, so it is never exhausted]
 
 Successful BLE provisioning (when CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING=y):
   CRED_RECV → CRED_SUCCESS → esp_restart()

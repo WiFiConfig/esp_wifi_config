@@ -171,6 +171,17 @@ if(WIFI_CFG_WEBUI_EMBED_FILES)
     target_compile_definitions(${lib} PRIVATE WIFI_CFG_WEBUI_EMBED_FILES=1)
 endif()
 
+# The library's bounded strncpy() calls copy one byte short of the destination
+# into a buffer whose last byte is already zero (a zeroed struct, or a
+# terminator written after the call), so they truncate on purpose. At -O2
+# (CONFIG_COMPILER_OPTIMIZATION_PERF) GCC can see the source lengths and raises
+# -Wstringop-truncation on them anyway, and ESP-IDF's -Werror turned that into
+# a failed build. Clang has no such warning, and would warn about the flag.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    idf_component_get_property(lib ${COMPONENT_NAME} COMPONENT_LIB)
+    target_compile_options(${lib} PRIVATE -Wno-stringop-truncation)
+endif()
+
 # Add CLI support after component registration.
 # console include paths are propagated via target_link_libraries.
 if(CONFIG_WIFI_CFG_ENABLE_CLI)

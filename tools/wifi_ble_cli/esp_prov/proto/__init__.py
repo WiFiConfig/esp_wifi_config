@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2018-2022 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
+# Modified for esp_wifi_config; see ../VENDORED.md.
 #
 # Standalone variant: load the generated _pb2 modules vendored alongside this
 # package and register them in sys.modules under their bare top-level names,

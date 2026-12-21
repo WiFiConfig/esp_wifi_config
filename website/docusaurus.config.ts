@@ -42,16 +42,11 @@ const config: Config = {
   ],
 
   themeConfig: {
-    image: 'img/social-card.jpg',
     colorMode: {
       respectPrefersColorScheme: true,
     },
     navbar: {
       title: 'ESP WiFi Config',
-      // logo: {
-      //   alt: 'ESP WiFi Config Logo',
-      //   src: 'img/logo.svg',
-      // },
       items: [
         {
           type: 'docSidebar',

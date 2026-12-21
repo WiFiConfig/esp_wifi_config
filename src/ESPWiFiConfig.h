@@ -15,7 +15,7 @@ public:
     esp_err_t begin(const wifi_cfg_config_t &config);
     esp_err_t begin();
     esp_err_t end(bool stopWiFi = false);
-    bool connected() const;
+    bool connected() const;  // wifi_cfg_is_connected(): cheap enough to poll from loop()
     wifi_status_t status() const;
     esp_err_t onEvent(esp_event_handler_t callback, void *context = nullptr);
     esp_err_t removeEvent(esp_event_handler_t callback);

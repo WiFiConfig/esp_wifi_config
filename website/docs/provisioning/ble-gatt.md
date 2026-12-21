@@ -61,6 +61,10 @@ CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 # CONFIG_BT_BLUEDROID_ENABLED=y
 ```
 
+Provisioning uses neither the host's GATT client nor its central role;
+[Reducing Footprint](../guides/reducing-footprint#ble-host-peripheral-only)
+lists the options that leave them out.
+
 ### 3. Runtime Config
 
 ```c
@@ -90,7 +94,7 @@ wifi_cfg_init(&(wifi_cfg_config_t){
 | `WIFI_PROV_ON_FAILURE` | start when no networks saved or all failed (**the default**) |
 | `WIFI_PROV_WHEN_UNPROVISIONED` | start only if no networks saved |
 | `WIFI_PROV_MANUAL` | only via explicit API call |
-| `WIFI_PROV_ALWAYS` | **Disabled** — treated as `WIFI_PROV_MANUAL`. See [Provisioning Overview](./modes.md#when-provisioning-starts). |
+| `WIFI_PROV_ALWAYS` | **Deprecated** — `wifi_cfg_init()` replaces it with `WIFI_PROV_MANUAL`. See [Provisioning Overview](./modes.md#when-provisioning-starts). |
 
 `stop_provisioning_on_connect` and `provisioning_teardown_delay_ms`
 schedule shutdown of the active provisioning interfaces after the station gets
@@ -215,6 +219,11 @@ wifi_cfg_init(&(wifi_cfg_config_t){
 If `prov_ble.security` is set to `WIFI_CFG_PROV_SECURITY_2` but no
 salt/verifier is provided, `wifi_cfg_init()` returns
 `ESP_ERR_INVALID_ARG` — the library does not silently fall back.
+
+ESP-IDF builds all three versions by default. A product that uses one can
+turn the others off with `CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_n=n`
+(about 8.5 KB for Security 1 alone); see
+[Reducing Footprint](../guides/reducing-footprint#network-provisioning-one-security-version).
 
 ## Custom protocomm endpoints
 

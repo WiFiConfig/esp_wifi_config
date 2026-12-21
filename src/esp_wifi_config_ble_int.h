@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "esp_wifi_config_build.h"
 #include "esp_err.h"
 #include <stdint.h>
 #include <stdbool.h>
@@ -60,10 +61,19 @@ esp_err_t wifi_cfg_ble_backend_start(void);
 
 /**
  * @brief Stop BLE advertising and disconnect active client (without full stack deinit).
- * The GATT service and command task remain alive.
+ * The GATT service stays registered; wifi_cfg_improv_ble_stop() ends the
+ * Improv command task separately.
  * @return ESP_OK on success
  */
 esp_err_t wifi_cfg_ble_backend_stop(void);
+
+#if !WIFI_CFG_ARDUINO_NIMBLE && defined(CONFIG_BT_NIMBLE_ENABLED)
+/**
+ * @brief The client link on the library's advertising, as the NimBLE backend's
+ * GAP handler tracks it; BLE_HS_CONN_HANDLE_NONE when there is none.
+ */
+uint16_t wifi_cfg_ble_nimble_conn_handle(void);
+#endif
 
 #ifdef __cplusplus
 }

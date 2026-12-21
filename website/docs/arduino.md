@@ -77,6 +77,18 @@ Both BLE protocols cannot be enabled together. Disabling SoftAP also disables
 the web UI by default. Library capacity limits such as
 `CONFIG_WIFI_CFG_MAX_NETWORKS` can be supplied as build flags too.
 
+So can the library's log level, `CONFIG_WIFI_CFG_LOG_LEVEL` (0 none, 1 error,
+2 warning, 3 info, 4 debug; see [Kconfig → Logging](api/kconfig.md#logging)),
+which applies to the library's own sources and not to your sketch.
+Arduino-ESP32 compiles ESP-IDF logging at error level, so the library's
+warning and info lines are already left out. `-DCONFIG_WIFI_CFG_LOG_LEVEL=0`
+also removes its error lines, saving about 1.3–2.5 KB of flash. `=3` compiles
+its info lines in for debugging. The core sets the runtime level to error at
+startup, so also call `esp_log_level_set("*", ESP_LOG_INFO)` in `setup()`,
+unless Improv Serial owns the port the logs go to: the Improv Serial example
+keeps SDK logging off because log text would corrupt its binary frames (see
+[BLE and serial details](#ble-and-serial-details)).
+
 The board package's SDK configuration is fixed. Do not redefine `CONFIG_BT_*`
 or protocomm security options to manufacture a feature absent from its binaries.
 By default, the library uses the host supplied by the selected stock package.

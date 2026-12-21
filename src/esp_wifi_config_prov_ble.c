@@ -51,13 +51,12 @@
 #include "esp_log.h"
 #include "esp_idf_version.h"
 #include "esp_mac.h"
-#include "esp_chip_info.h"
 #include "esp_app_desc.h"
 #include "esp_bt.h"
 #include "esp_coexist.h"
 #include "esp_system.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/timers.h"
 #include "freertos/task.h"
 #include "protocomm_ble.h"
 #include "cJSON.h"
@@ -198,8 +197,11 @@ static bool     s_disconnect_handler_registered = false;
 static uint32_t s_restart_count   = 0;      // diagnostic: how many bug recoveries
 
 // Reboot-on-success backstop. Started in WIFI_PROV_EVT_CRED_SUCCESS;
-// fires esp_restart() if the BLE client never disconnects cleanly.
-static TimerHandle_t s_reboot_timer = NULL;
+// restarts the device if the BLE client never disconnects cleanly. The
+// timer only posts to this private base; the restart itself runs in
+// reboot_event_handler() on the default event loop.
+static esp_timer_handle_t s_reboot_timer = NULL;
+static ESP_EVENT_DEFINE_BASE(WIFI_CFG_PROV_REBOOT_EVENT);
 
 // =============================================================================
 // Resolve helpers (config → effective value with Kconfig fallback)
@@ -318,22 +320,6 @@ static WIFI_PROV_EVENT_HANDLER_T resolve_scheme_event_handler(void)
 #endif
 }
 
-static const char *chip_variant_str(void)
-{
-    esp_chip_info_t info;
-    esp_chip_info(&info);
-    switch (info.model) {
-        case CHIP_ESP32:   return "esp32";
-        case CHIP_ESP32S2: return "esp32s2";
-        case CHIP_ESP32S3: return "esp32s3";
-        case CHIP_ESP32C3: return "esp32c3";
-        case CHIP_ESP32C5: return "esp32c5";
-        case CHIP_ESP32C6: return "esp32c6";
-        case CHIP_ESP32H2: return "esp32h2";
-        default:           return "unknown";
-    }
-}
-
 // =============================================================================
 // Init-time validation
 // =============================================================================
@@ -342,16 +328,25 @@ esp_err_t wifi_cfg_prov_validate(const wifi_cfg_prov_config_t *prov)
 {
     if (!prov) return ESP_OK;
 
+    // Each message exists only in a build that turned its version off.
     wifi_cfg_prov_security_t security = prov->security;
 #ifndef CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_0
-    if (security == WIFI_CFG_PROV_SECURITY_0) return ESP_ERR_NOT_SUPPORTED;
+    if (security == WIFI_CFG_PROV_SECURITY_0) {
+        ESP_LOGE(TAG, "Security 0 needs CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_0=y");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
 #endif
 #ifndef CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_1
-    if (security == WIFI_CFG_PROV_SECURITY_DEFAULT || security == WIFI_CFG_PROV_SECURITY_1)
+    if (security == WIFI_CFG_PROV_SECURITY_DEFAULT || security == WIFI_CFG_PROV_SECURITY_1) {
+        ESP_LOGE(TAG, "Security 1 needs CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_1=y");
         return ESP_ERR_NOT_SUPPORTED;
+    }
 #endif
 #ifndef CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2
-    if (security == WIFI_CFG_PROV_SECURITY_2) return ESP_ERR_NOT_SUPPORTED;
+    if (security == WIFI_CFG_PROV_SECURITY_2) {
+        ESP_LOGE(TAG, "Security 2 needs CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2=y");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
 #endif
     (void)security;
 #ifdef WIFI_CFG_USE_NETWORK_PROV
@@ -469,7 +464,8 @@ static esp_err_t version_endpoint(uint32_t session_id, const uint8_t *inbuf, ssi
                                 g_wifi_cfg->config.prov_ble.firmware_version);
     }
 
-    cJSON_AddStringToObject(root, "chip", chip_variant_str());
+    // The build target ("esp32", "esp32s3", ...) is the chip this image runs on.
+    cJSON_AddStringToObject(root, "chip", CONFIG_IDF_TARGET);
     return make_json_response(root, outbuf, outlen);
 }
 
@@ -629,7 +625,6 @@ static esp_err_t vars_endpoint(uint32_t session_id, const uint8_t *inbuf, ssize_
 static const char *prov_mode_str(wifi_provisioning_mode_t mode)
 {
     switch (mode) {
-        case WIFI_PROV_ALWAYS:             return "always";
         case WIFI_PROV_ON_FAILURE:         return "on_failure";
         case WIFI_PROV_WHEN_UNPROVISIONED: return "when_unprovisioned";
         case WIFI_PROV_MANUAL:             return "manual";
@@ -685,10 +680,7 @@ static void persist_pending_network(void)
     if (!s_pending_network_valid) {
         return;
     }
-    esp_err_t err = wifi_cfg_add_network(&s_pending_network);
-    if (err == ESP_ERR_INVALID_STATE) {
-        err = wifi_cfg_update_network(&s_pending_network);
-    }
+    esp_err_t err = wifi_cfg_upsert_network(&s_pending_network);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to persist provisioned network %s: %s",
                  s_pending_network.ssid, esp_err_to_name(err));
@@ -704,9 +696,24 @@ static bool reboot_on_success_enabled(void)
     return g_wifi_cfg && !g_wifi_cfg->config.prov_ble.disable_reboot_on_provisioning_success;
 }
 
-static void reboot_timer_callback(TimerHandle_t timer)
+// Runs on the esp_timer task, which must not block, so it doesn't restart
+// here: esp_restart() runs the shutdown handlers (esp_wifi_stop() and the
+// like). Hand off to the default event loop -- the task
+// on_protocomm_ble_disconnect() already restarts from -- the way
+// wifi_prov_mgr defers its own cleanup timer.
+static void reboot_timer_callback(void *arg)
 {
-    (void)timer;
+    (void)arg;
+    if (esp_event_post(WIFI_CFG_PROV_REBOOT_EVENT, 0, NULL, 0, 0) != ESP_OK) {
+        // Event queue full: try again shortly rather than wait here.
+        esp_timer_start_once(s_reboot_timer, 100 * 1000);
+    }
+}
+
+static void reboot_event_handler(void *arg, esp_event_base_t base,
+                                 int32_t id, void *data)
+{
+    (void)arg; (void)base; (void)id; (void)data;
     ESP_LOGW(TAG, "Reboot backstop fired (BLE client never disconnected); restarting");
     esp_restart();
 }
@@ -829,7 +836,7 @@ static void queue_pending_restart(void)
     if (s_restart_pending) {
         s_restart_pending = false;
         s_creds_received = false;
-        ESP_LOGI(TAG, "Queueing prov mgr restart after BLE disconnect");
+        ESP_LOGD(TAG, "Queueing prov mgr restart after BLE disconnect");
         wifi_cfg_send_event(WM_INT_EVT_PROV_BLE_RESTART);
     }
 }
@@ -842,7 +849,7 @@ static void prov_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
 
     switch (id) {
         case WIFI_PROV_EVT_INIT:
-            ESP_LOGI(TAG, "Provisioning initialised");
+            ESP_LOGD(TAG, "Provisioning initialised");
             break;
 
         case WIFI_PROV_EVT_START:
@@ -937,8 +944,8 @@ static void prov_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
                 uint32_t wait = (prov_cfg && prov_cfg->reboot_max_wait_ms)
                                 ? prov_cfg->reboot_max_wait_ms : 15000;
                 if (s_reboot_timer) {
-                    xTimerChangePeriod(s_reboot_timer, pdMS_TO_TICKS(wait), 0);
-                    xTimerStart(s_reboot_timer, 0);
+                    esp_timer_stop(s_reboot_timer);  // start_once fails while armed
+                    esp_timer_start_once(s_reboot_timer, (uint64_t)wait * 1000);
                     ESP_LOGI(TAG, "Reboot scheduled in %lu ms (or sooner on client disconnect)",
                              (unsigned long)wait);
                 }
@@ -979,7 +986,7 @@ static void prov_event_handler(void *arg, esp_event_base_t base, int32_t id, voi
             break;
 
         case WIFI_PROV_EVT_DEINIT:
-            ESP_LOGI(TAG, "Provisioning deinitialised");
+            ESP_LOGD(TAG, "Provisioning deinitialised");
             s_prov_active = false;
             s_prov_initialized = false;
 #ifdef ARDUINO_ARCH_ESP32
@@ -1021,9 +1028,13 @@ esp_err_t wifi_cfg_prov_init(void)
 
     // Reboot-on-success backstop timer (one-shot, period set on start).
     if (!s_reboot_timer) {
-        s_reboot_timer = xTimerCreate("prov_reboot", pdMS_TO_TICKS(3000),
-                                      pdFALSE, NULL, reboot_timer_callback);
-        if (!s_reboot_timer) {
+        const esp_timer_create_args_t reboot_timer_args = {
+            .callback = reboot_timer_callback,
+            .name = "prov_reboot",
+        };
+        if (esp_event_handler_register(WIFI_CFG_PROV_REBOOT_EVENT, ESP_EVENT_ANY_ID,
+                                       &reboot_event_handler, NULL) != ESP_OK ||
+            esp_timer_create(&reboot_timer_args, &s_reboot_timer) != ESP_OK) {
             ESP_LOGW(TAG, "Failed to create reboot backstop timer");
         }
     }
@@ -1053,9 +1064,11 @@ esp_err_t wifi_cfg_prov_deinit(void)
     // queue a restart from any in-flight disconnect event (wifi_cfg_prov_stop()
     // below sets s_explicit_stop and clears s_restart_pending for that).
     if (s_reboot_timer) {
-        xTimerStop(s_reboot_timer, 0);
-        xTimerDelete(s_reboot_timer, 0);
+        esp_timer_stop(s_reboot_timer);
+        esp_timer_delete(s_reboot_timer);
         s_reboot_timer = NULL;
+        esp_event_handler_unregister(WIFI_CFG_PROV_REBOOT_EVENT, ESP_EVENT_ANY_ID,
+                                     &reboot_event_handler);
     }
 
     wifi_cfg_prov_stop();
@@ -1246,7 +1259,7 @@ esp_err_t wifi_cfg_prov_start(void)
         esp_err_t coex_err = esp_coex_preference_set(ESP_COEX_PREFER_BT);
         if (coex_err == ESP_OK) {
             s_coex_pref_set = true;
-            ESP_LOGI(TAG, "coex preference set to PREFER_BT");
+            ESP_LOGD(TAG, "coex preference set to PREFER_BT");
         } else {
             ESP_LOGW(TAG, "coex preference set returned %s (0x%x); BLE may starve during Wi-Fi scan",
                      esp_err_to_name(coex_err), coex_err);

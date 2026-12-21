@@ -254,7 +254,8 @@ wifi_cfg_config_t config = {
 
     // Reconnect exhaustion. on_reconnect_exhausted is already
     // WIFI_ON_RECONNECT_EXHAUSTED_RESTART from the macro —
-    // _PROVISION is currently disabled (treated as infinite retry).
+    // _PROVISION is deprecated, to be removed in 0.6.0 (init treats it as
+    // infinite retry).
     .max_reconnect_attempts = 10,          // 0 = infinite (the default)
 
     // Weakest security a password-protected network may use. Zero (the
@@ -385,7 +386,7 @@ back to the library defaults documented in the table.
 | `service_uuid128` | Optional 16-byte 128-bit GATT service UUID. NULL → IDF default. Espressif recommends a product-specific UUID. |
 | `manufacturer_data` / `_len` | Optional bytes appended to the BLE scan response. Total must fit in 31 bytes alongside the device name. |
 | `random_addr` | Optional 6-byte static random BLE address. |
-| `security` | `WIFI_CFG_PROV_SECURITY_{0,1,2,DEFAULT}`. DEFAULT → Security 1. |
+| `security` | `WIFI_CFG_PROV_SECURITY_{0,1,2,DEFAULT}`. DEFAULT → Security 1. `wifi_cfg_init()` returns `ESP_ERR_NOT_SUPPORTED` if the version is turned off with `CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_n=n`. |
 | `pop` | Security 1 proof-of-possession. NULL or empty → no PoP. |
 | `security2_username` | Security 2 SRP6a username. Metadata only — the username never flows into `wifi_prov_mgr` from the device side, so no default is substituted. |
 | `security2_salt` / `_verifier` (+ lens) | Pre-computed SRP6a parameters. Required when Security 2 is selected — `wifi_cfg_init()` returns `ESP_ERR_INVALID_ARG` if missing. |

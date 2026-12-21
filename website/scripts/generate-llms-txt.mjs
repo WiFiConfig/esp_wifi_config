@@ -24,6 +24,7 @@ const PAGE_ORDER = [
   'guides/events.md',
   'guides/http-server-sharing.md',
   'guides/custom-webui.md',
+  'guides/reducing-footprint.md',
   'provisioning/modes.md',
   'provisioning/softap-captive-portal.md',
   'provisioning/ble-gatt.md',

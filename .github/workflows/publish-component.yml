@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Verify embedded assets in the registry package
+      - name: Verify the registry package contents
         run: |
           python -m pip install idf-component-manager
           python -m idf_component_manager component pack --name esp_wifi_config --dest-dir "$RUNNER_TEMP/idf-package"
@@ -23,19 +23,32 @@ jobs:
           import os
           from pathlib import Path
           import re
+          import subprocess
           import tarfile
 
           assets = re.findall(r'"(frontend/dist/[^"\n]+)"', Path("CMakeLists.txt").read_text())
           if not assets:
               raise RuntimeError("No embedded web UI assets found in CMakeLists.txt")
+          # Everything an ESP-IDF build of the component or of its examples
+          # reads has to survive the manifest's `files:` filter unchanged: the
+          # build files, every tracked file under src/ and include/, and the
+          # IDF examples (the example directories with a CMakeLists.txt). The
+          # pack rewrites idf_component.yml itself, so that one is not compared.
+          tracked = subprocess.run(["git", "ls-files"], capture_output=True, text=True,
+                                   check=True).stdout.splitlines()
+          examples = tuple(f.removesuffix("CMakeLists.txt") for f in tracked
+                           if re.fullmatch(r"examples/[^/]+/CMakeLists\.txt", f))
+          required = set(assets) | {"CMakeLists.txt", "Kconfig.projbuild", "LICENSE"}
+          required |= {f for f in tracked if f.startswith(("src/", "include/") + examples)}
           archive = next((Path(os.environ["RUNNER_TEMP"]) / "idf-package").glob("*.tgz"))
           with tarfile.open(archive) as package:
               files = {entry.name.removeprefix("./"): package.extractfile(entry).read()
                        for entry in package.getmembers() if entry.isfile()}
-          for asset in assets:
-              if files.get(asset) != Path(asset).read_bytes():
-                  raise RuntimeError(f"Registry package is missing or changed: {asset}")
-          print(f"Verified all {len(assets)} embedded web UI assets in {archive.name}")
+          for path in sorted(required):
+              if files.get(path) != Path(path).read_bytes():
+                  raise RuntimeError(f"Registry package is missing or changed: {path}")
+          print(f"Verified {len(required)} files, including all {len(assets)} embedded "
+                f"web UI assets, in {archive.name}")
           PY
 
       - uses: espressif/upload-components-ci-action@v2

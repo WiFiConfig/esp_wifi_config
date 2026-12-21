@@ -67,8 +67,9 @@ void wifi_cfg_event_post(wifi_cfg_event_t event, const void *data, size_t len)
         // The predecessor dropped events here silently -- esp_bus_emit()
         // enqueued with a zero timeout and every call site discarded its
         // return. A full loop queue is still a dropped event, but it is no
-        // longer an invisible one.
-        ESP_LOGW(TAG, "event '%s' not posted: %s",
-                 wifi_cfg_event_name(event), esp_err_to_name(err));
+        // longer an invisible one. The id, not wifi_cfg_event_name(): this
+        // was its only caller, and the name table is not worth linking into
+        // every image for a warning that should never fire.
+        ESP_LOGW(TAG, "event %d not posted: %s", (int)event, esp_err_to_name(err));
     }
 }

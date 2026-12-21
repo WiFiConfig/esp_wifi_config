@@ -23,14 +23,14 @@ It's a one-stop shop: enable the channels you want at build time, fill in a `wif
 
 Native Arduino support is included in version **0.3.1**. Use the stock
 Arduino-ESP32 3.3.11 board package
-and open `examples/arduino/Basic`. See the [Arduino guide](website/docs/arduino.md)
+and open `examples/arduino/Basic`. See the [Arduino guide](https://wificonfig.com/docs/arduino)
 for installation, build options, partition selection, and compatibility limits.
 Optional NimBLE-Arduino support is available for both Espressif provisioning and
 Improv BLE; see `NimBLEProvisioning` and `NimBLEImprov` in the Arduino examples.
 On classic ESP32, matched hardware tests measured about 51–58 KiB more free RAM
 while advertising and 429–434 KiB smaller firmware. S3 already uses SDK NimBLE
 and showed no resource benefit from switching. See the
-[measurements and test coverage](website/docs/arduino.md#nimble-arduino-measurements).
+[measurements and test coverage](https://wificonfig.com/docs/arduino#nimble-arduino-measurements).
 
 ## Features
 
@@ -70,8 +70,8 @@ Because the BLE channel uses **Espressif's `wifi_provisioning` component** as it
 - **Security 1 (PoP)** and **Security 2 (SRP6a)** handshakes are both supported. Set `prov_ble.pop` (Security 1) or `prov_ble.security2_salt` / `prov_ble.security2_verifier` (Security 2) in your `wifi_cfg_init()` call — the example uses `"abcd1234"` so Espressif's apps pair out of the box.
 - The standard `prov-config` / `prov-scan` endpoints behave exactly as Espressif's clients expect.
 
-See the [BLE Protocol Reference](website/docs/api/ble-protocol.md) for the five
-library JSON extensions, and [BLE Wire Protocol](website/docs/api/ble-wire-protocol.md)
+See the [BLE Protocol Reference](https://wificonfig.com/docs/api/ble-protocol) for the five
+library JSON extensions, and [BLE Wire Protocol](https://wificonfig.com/docs/api/ble-wire-protocol)
 for transport, protobuf, and security implementation details.
 
 What `wifi_provisioning` does on its own is hand a single set of credentials to `esp_wifi` once, over BLE (or SoftAP). It has no opinion about what happens before, after, or alongside that handoff. This library wraps `wifi_provisioning` for the BLE handshake and adds everything else:
@@ -138,7 +138,7 @@ failures seen with Espressif's SDK provisioning stack. Native Arduino now has
 tested provisioning and repeated `begin()` / `end()` without rebooting, including
 NimBLE-Arduino; applications choosing that lifecycle can set
 `prov_ble.disable_reboot_on_provisioning_success=true`. See the
-[Arduino ownership and cleanup limits](website/docs/arduino.md#nimble-arduino).
+[Arduino ownership and cleanup limits](https://wificonfig.com/docs/arduino#nimble-arduino).
 
 The reboot fires on whichever happens first:
 
@@ -216,9 +216,11 @@ server come up when no networks are saved or every saved network fails.
 | [with_cli](examples/with_cli/) | Serial console CLI interface |
 | [with_webui](examples/with_webui/) | Embedded Web UI |
 | [with_webui_customize](examples/with_webui_customize/) | Custom frontend from LittleFS |
+| [with_webui_app_assets](examples/with_webui_app_assets/) | Custom frontend embedded in the application image |
 | [with_ble](examples/with_ble/) | BLE provisioning (on top of Espressif's `wifi_prov_mgr`) |
 | [with_ble_deinit](examples/with_ble_deinit/) | Improv BLE host-stack handoff to the application |
 | [with_improv](examples/with_improv/) | Improv WiFi (Web Bluetooth / Web Serial) |
+| [with_shared_httpd](examples/with_shared_httpd/) | Library routes on an HTTP server the application owns |
 
 ## Documentation
 

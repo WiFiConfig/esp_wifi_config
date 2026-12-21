@@ -18,8 +18,8 @@ static const char *TAG = "wifi_cfg_nvs";
 #define NVS_KEY_VAR_COUNT       "var_count"
 #define NVS_KEY_VAR_PREFIX      "var_"
 #define NVS_KEY_AP_CONFIG       "ap_config"
-#define NVS_KEY_AUTH_USER       "auth_user"
-#define NVS_KEY_AUTH_PASS       "auth_pass"
+#define NVS_KEY_AUTH_USER       "auth_user"   // deprecated, read until 0.6.0
+#define NVS_KEY_AUTH_PASS       "auth_pass"   // deprecated, read until 0.6.0
 
 // =============================================================================
 // Init
@@ -32,7 +32,9 @@ esp_err_t wifi_cfg_nvs_init(void)
 #ifndef ARDUINO_ARCH_ESP32
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_LOGW(TAG, "NVS partition truncated, erasing...");
-        ESP_ERROR_CHECK(nvs_flash_erase());
+        // A failed erase is wifi_cfg_init()'s error to report, not an abort.
+        ret = nvs_flash_erase();
+        if (ret != ESP_OK) return ret;
         ret = nvs_flash_init();
     }
 #endif // Arduino owns initialization/recovery of the shared NVS partition.
@@ -90,7 +92,7 @@ static esp_err_t nvs_load_blobs(const char *count_key, const char *prefix,
 
     *count = loaded;
     nvs_close(handle);
-    ESP_LOGI(TAG, "Loaded %zu %s from NVS", loaded, what);
+    ESP_LOGD(TAG, "Loaded %zu %s from NVS", loaded, what);
     return ESP_OK;
 }
 
@@ -117,7 +119,7 @@ static esp_err_t nvs_save_blobs(const char *count_key, const char *prefix,
     }
 
     ret = nvs_commit(handle);
-    ESP_LOGI(TAG, "Saved %zu %s to NVS", count, what);
+    ESP_LOGD(TAG, "Saved %zu %s to NVS", count, what);
 
 cleanup:
     nvs_close(handle);
@@ -192,12 +194,12 @@ esp_err_t wifi_cfg_nvs_save_ap_config(const wifi_cfg_ap_config_t *config)
     }
     
     nvs_close(handle);
-    ESP_LOGI(TAG, "Saved AP config to NVS");
+    ESP_LOGD(TAG, "Saved AP config to NVS");
     return ret;
 }
 
 // =============================================================================
-// Auth Credentials
+// Auth Credentials (deprecated: read-only, removed in 0.6.0)
 // =============================================================================
 
 esp_err_t wifi_cfg_nvs_load_auth(char *username, size_t ulen, char *password, size_t plen)
@@ -221,31 +223,6 @@ esp_err_t wifi_cfg_nvs_load_auth(char *username, size_t ulen, char *password, si
     len = plen;
     ret = nvs_get_str(handle, NVS_KEY_AUTH_PASS, password, &len);
     
-    nvs_close(handle);
-    return ret;
-}
-
-esp_err_t wifi_cfg_nvs_save_auth(const char *username, const char *password)
-{
-    nvs_handle_t handle;
-    esp_err_t ret;
-
-    ret = nvs_open(WIFI_CFG_NVS_NAMESPACE, NVS_READWRITE, &handle);
-    if (ret != ESP_OK) return ret;
-
-    if (username) {
-        ret = nvs_set_str(handle, NVS_KEY_AUTH_USER, username);
-        if (ret != ESP_OK) goto cleanup;
-    }
-
-    if (password) {
-        ret = nvs_set_str(handle, NVS_KEY_AUTH_PASS, password);
-        if (ret != ESP_OK) goto cleanup;
-    }
-
-    ret = nvs_commit(handle);
-
-cleanup:
     nvs_close(handle);
     return ret;
 }

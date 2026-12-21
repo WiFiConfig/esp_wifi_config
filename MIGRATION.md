@@ -1,8 +1,10 @@
 # Migration Guide
 
 This document tracks breaking changes that affect downstream firmware
-using `esp_wifi_config`. The first section covers Improv's redirect URL
-becoming opt-in (0.5.0); then the Web UI source becoming a Kconfig choice; then the `esp_bus` dependency removed, `WIFI_CFG_DEFAULTS`, and the enum
+using `esp_wifi_config`. The first section covers the unreleased changes
+(two no-op enum values and the NVS auth override deprecated, quieter
+logs, a gzipped fallback page); then Improv's redirect URL becoming opt-in (0.5.0);
+then the Web UI source becoming a Kconfig choice; then the `esp_bus` dependency removed, `WIFI_CFG_DEFAULTS`, and the enum
 renumbering); then 0.1.0 (custom BLE replaced by ESP-IDF Network
 Provisioning); the rest covers the historic rename from
 `esp_wifi_manager`.
@@ -11,6 +13,222 @@ Note that the event constants were renamed twice. Anything below that
 names `WIFI_CFG_EVT_*` describes an older migration; those names no
 longer exist. See "The `esp_bus` dependency is gone" for the current
 `WIFI_CFG_EVENT_*` enum.
+
+---
+
+## Unreleased — deprecated no-op enums and NVS auth override, quieter logs, gzipped fallback page
+
+Most of this release is internal: no public function or type is removed, and
+only the items below can need action.
+
+### `WIFI_PROV_ALWAYS` and `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` are deprecated
+
+Both values still compile, with the same numbers (3 and 1), but they are
+marked `deprecated`, so naming either draws `-Wdeprecated-declarations`.
+They will be removed in 0.6.0.
+Neither has done anything since 0.1.0. `wifi_cfg_init()` now replaces them
+once and logs one warning: `WIFI_PROV_ALWAYS` becomes `WIFI_PROV_MANUAL`, and
+`WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` becomes `max_reconnect_attempts = 0`
+(retry forever). Reconnect behaviour is unchanged.
+
+**Who is affected**:
+
+- Firmware that names either value and builds with `-Werror` or
+  `-Werror=deprecated-declarations`. ESP-IDF itself only warns, but some
+  Arduino/PlatformIO setups promote it to an error.
+- Firmware that relied on `wifi_cfg_stop_http()` returning
+  `ESP_ERR_INVALID_STATE` for `enable_ap` + `_PROVISION` +
+  `max_reconnect_attempts > 0`.
+- Firmware using `WIFI_PROV_ALWAYS` with
+  `http_post_prov_mode = WIFI_HTTP_DISABLED` and a library-owned server:
+  HTTPD auto-teardown now applies, as it does for `WIFI_PROV_MANUAL`.
+- BLE clients that read `provisioning_mode: "always"` from
+  `esp-wifi-config-network-policy`; they now read `"manual"`, and
+  `max_reconnect_attempts: 0` for a config that used `_PROVISION`.
+
+**What to do**: apply the same diff as the 0.1.0 table below: replace
+`WIFI_PROV_ALWAYS` with `WIFI_PROV_MANUAL`, drop
+`.on_reconnect_exhausted = WIFI_ON_RECONNECT_EXHAUSTED_PROVISION`, and leave
+`max_reconnect_attempts = 0` to retry forever. That keeps what your firmware
+does today.
+
+If you want what the values were meant to do, the application can ask for
+it with `wifi_cfg_start_provisioning()`, which runs the same provisioning
+start these values would have:
+
+- **Provisioning available even when a saved network connects**
+  (`WIFI_PROV_ALWAYS`): use `WIFI_PROV_MANUAL` and call
+  `wifi_cfg_start_provisioning()` after `wifi_cfg_init()`. The library
+  handles the request once its boot connection attempt has finished
+  (connected, or every saved network failed), not before it. With
+  `stop_provisioning_on_connect` false (the default) provisioning then stays
+  up while the device is connected. Starting ESP-IDF BLE network
+  provisioning disconnects the station; the library's auto-reconnect
+  re-joins after `retry_interval_ms`.
+- **Provisioning after repeated reconnect failures, while retrying**
+  (`WIFI_ON_RECONNECT_EXHAUSTED_PROVISION`): leave
+  `max_reconnect_attempts = 0`, count `WIFI_CFG_EVENT_DISCONNECTED` in your
+  own event handler (reset the count on `WIFI_CFG_EVENT_GOT_IP`), and call
+  `wifi_cfg_start_provisioning()` when it reaches your limit. The library
+  posts no "attempts exhausted" event.
+
+Both hit the limitation that disabled these values: if the application has
+already brought up the BLE stack, starting ESP-IDF BLE network provisioning
+fails.
+
+A `switch` over `wifi_provisioning_mode_t` or
+`wifi_reconnect_exhausted_action_t` that has a `case` for a deprecated value
+warns. Deleting that case fails with `-Werror=switch` (enumeration value not
+handled), and changing it to the replacement value gives a duplicate case.
+Add a `default:` instead:
+
+```diff
+ switch (cfg.provisioning_mode) {
+ case WIFI_PROV_ON_FAILURE:
+ case WIFI_PROV_WHEN_UNPROVISIONED:
+ case WIFI_PROV_MANUAL:
+     ...
+     break;
+-case WIFI_PROV_ALWAYS:
+-    ...
+-    break;
++default:    // WIFI_PROV_ALWAYS: wifi_cfg_init() has already replaced it
++    break;
+ }
+```
+
+If you set `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` on purpose so that
+exhaustion can never restart the device, even if `max_reconnect_attempts` is
+raised later, it still does that (`wifi_cfg_init()` forces
+`max_reconnect_attempts` to 0), but there is no undeprecated spelling of
+that guard. Either keep it and silence the warning around that one
+initialiser with `#pragma GCC diagnostic ignored "-Wdeprecated-declarations"`,
+or set `max_reconnect_attempts = 0` where the config is built.
+
+### HTTP Basic-auth credentials read from NVS are deprecated
+
+`wifi_cfg_init()` reads the string keys `auth_user` and `auth_pass` from the
+library's `wifi_cfg` NVS namespace. They matter only with
+`cfg.http.enable_auth = true`, and then only for a `cfg.http.auth_username`
+or `auth_password` left NULL. The library itself never writes those keys.
+This release still reads them, and `wifi_cfg_init()` logs a warning when
+they change the credentials in use. 0.6.0 will stop reading them.
+
+If your application writes them to set the REST API credentials, set them
+in the config instead:
+
+```c
+wifi_cfg_config_t cfg = WIFI_CFG_DEFAULT_CONFIG();
+cfg.http.enable_auth   = true;
+cfg.http.auth_username = "admin";
+cfg.http.auth_password = my_password;   // copied during wifi_cfg_init()
+wifi_cfg_init(&cfg);
+```
+
+Once both fields are set, keys left in NVS have no effect, and
+`wifi_cfg_factory_reset()` removes them.
+
+### Some log lines moved from INFO to DEBUG (ESP-IDF builds)
+
+No API change. If your tooling or tests match the library's serial log,
+some lines no longer print at the default INFO level. They include "Task
+started", "STA started", "STA connected to <ssid>", "Got IP: <ip>", "Scan
+done", "AP started/stopped", "Station connected to AP", the "API/Provisioning
+handlers registered" family, NVS "Loaded/Saved ... NVS", Improv "State -> N"
+and "RPC: ...", NimBLE "MTU changed", "Improv Serial initialized" and
+"Registering CLI commands".
+
+For connection state, use one of these:
+
+- Match ESP-IDF's own `wifi: connected with` and `esp_netif_handlers: sta ip:`
+  lines.
+- Match the library's "Connected to <ssid>", which is still INFO.
+- Better, subscribe to `WIFI_CFG_EVENT_CONNECTED` / `WIFI_CFG_EVENT_GOT_IP`.
+
+To get the old lines back:
+
+1. Build with `CONFIG_LOG_MAXIMUM_LEVEL_DEBUG=y` so DEBUG calls are compiled
+   in (and leave `CONFIG_WIFI_CFG_LOG_LEVEL` at "Same as the project", or set
+   it to Debug).
+2. Raise the runtime level, using one of these:
+   - `CONFIG_LOG_DEFAULT_LEVEL_DEBUG=y` (every component becomes verbose).
+   - `esp_log_level_set("*", ESP_LOG_DEBUG)`.
+   - `esp_log_level_set()` once per tag, for the tags you need: `wifi_cfg`,
+     `wifi_cfg_net`, `wifi_cfg_nvs`, `wifi_cfg_dns`, `wifi_cfg_http`,
+     `wifi_cfg_cli`, `wifi_cfg_webui`, `wifi_cfg_improv`,
+     `wifi_cfg_improv_ble`, `wifi_cfg_improv_ser`, `wifi_cfg_ble_nb`,
+     `wifi_cfg_prov`.
+
+ESP-IDF matches tags exactly, and `"*"` is the only wildcard, so
+`esp_log_level_set("wifi_cfg*", ...)` does nothing.
+
+The warning for an event that could not be posted changed too: log parsers
+that match `event '<name>' not posted` need to match `event <id> not posted`
+and map the id with `wifi_cfg_event_name()` or the `wifi_cfg_event_t` enum.
+
+Arduino and PlatformIO builds are unaffected: their precompiled log level is
+ERROR, so these lines never printed there.
+
+### Some Improv log lines changed their text
+
+Improv Serial logs "Improv Serial released its port" without naming the UART
+or USB-Serial-JTAG. On NimBLE, the Improv errors "RPC result is N bytes ...",
+"RPC result notify dropped ..." and "RPC result notify failed, rc=..." now
+read "Notification is N bytes ...", "Notification dropped ..." and
+"Notification failed, rc=...". They now also cover the state and error
+notifications, which used to fail silently, so a monitor that alerts on the
+library's error lines can fire when a notification loses a race with a client
+disconnecting.
+
+The NimBLE lines are errors, so unlike the INFO lines above they also print
+in Arduino and PlatformIO builds that use the core's stock NimBLE host (the
+ESP32-S3, C3, C5 and C6 cores).
+
+### The fallback page at `/` is sent gzipped
+
+With the Web UI off, the fallback portal page at `/` is now stored gzipped
+and sent with `Content-Encoding: gzip`, whatever the request's
+`Accept-Encoding`. Browsers and captive-portal sheets decode it
+transparently; HTTP clients or tests that read the page body must enable
+decompression (e.g. `curl --compressed`; Python requests does it
+automatically). The Web UI's pages are unchanged.
+
+### The DNS task has its own stack
+
+`CONFIG_WIFI_CFG_TASK_STACK_SIZE` now sizes only the WiFi Config manager
+task. The captive DNS task always gets a 4 KB stack, which is the old
+default. Its own frame shrank from about 1.1 KB to under 400 bytes, so it has
+more free stack than before at that size.
+
+- If you lowered `CONFIG_WIFI_CFG_TASK_STACK_SIZE` to save heap, the DNS task
+  now uses 4 KB while the captive portal runs.
+- If you raised it because a custom `esp_log_set_vprintf` hook needs a deep
+  stack, note that the DNS task's own log lines run that hook with about
+  3.7 KB below the task frame, and this cannot be raised.
+
+### Smaller changes
+
+- Improv BLE in service-only mode: Improv RPCs now run only between
+  provisioning start and stop. A client that writes to the Improv service
+  outside a session gets no answer, and what it wrote is discarded when the
+  next session starts.
+- `wifi_cfg_init()` returns the error instead of aborting when erasing a
+  truncated NVS partition fails, and the Bluedroid backend logs "BT
+  controller init failed" instead of aborting when it cannot release
+  Classic-BT memory. Check `wifi_cfg_init()`'s return value.
+- `CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n` now turns `CONFIG_WIFI_CFG_ENABLE_SOFTAP`
+  (and the Web UI) off instead of failing to link.
+- The library no longer starts FreeRTOS's "Tmr Svc" task on ESP-IDF unless
+  something else uses FreeRTOS timers. An application that calls `xTimer*`
+  links it again on its own.
+- `wifi_cfg_improv_register_state_cb()` is gone. It was in an internal
+  header; only Arduino sketches, which have `src/` on the include path, could
+  reach it.
+- The ESP Component Registry copy
+  (`managed_components/thorrak__esp_wifi_config`) no longer contains
+  `tools/`, `test/`, `website/`, the frontend sources, `examples/arduino/`,
+  `library.json` or `library.properties`. Get them from the GitHub
+  repository.
 
 ---
 
@@ -280,7 +498,8 @@ The library's own surfaces are safe: the built-in
 existing BLE provisioning clients are unaffected. Nothing in the library
 persists either enum to NVS.
 
-Both `[DISABLED]` values still behave as they did in 0.1.0
+Both `[DISABLED]` values (now deprecated; see the Unreleased section)
+still behave as they did in 0.1.0
 (`WIFI_PROV_ALWAYS` → like `WIFI_PROV_MANUAL`;
 `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` → retry indefinitely), and
 `wifi_cfg_init()` still logs a warning if you select one. Reaching them
@@ -563,9 +782,11 @@ eventually calls `wifi_prov_mgr_start_provisioning()` inside the IDF
 If the application has already initialised the BLE stack — either
 before `wifi_cfg_init()` runs or as part of its own runtime — that call
 fails and the device ends up unable to re-enter provisioning. The
-disabled paths are preserved behind `#if 0` in `src/esp_wifi_config.c`
-and may be re-enabled if/when the library grows its own BLE
-provisioning transport that doesn't depend on Espressif's
+disabled paths were kept behind `#if 0` in `src/esp_wifi_config.c` until
+the two values were deprecated after 0.5.0 (see the Unreleased section
+above), which removed those `#if 0` paths (the values themselves remain,
+deprecated, until 0.6.0); git history has them should the library grow
+its own BLE provisioning transport that doesn't depend on Espressif's
 `wifi_provisioning` component.
 
 **What to do**: if your existing config used either value, switch to a

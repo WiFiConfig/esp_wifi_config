@@ -16,8 +16,23 @@ CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
 #   CONFIG_BT_CLASSIC_ENABLED=n
 #   CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
 
+# Provisioning needs only a GATT server. Leaving out the host's GATT client
+# and central/observer roles saves about 8 KB of flash with NimBLE (32 KB with
+# Bluedroid). Keep the security manager: protocomm sets up pairing, and
+# CONFIG_WIFI_PROV_BLE_FORCE_ENCRYPTION needs it. Only the lines for the
+# selected host take effect.
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_GATTC_ENABLE=n
+
 # Use ESP-IDF's official Network Provisioning over BLE.
 # Runtime parameters (security version, PoP, device name, reset-on-failure,
 # etc.) now live in wifi_cfg_prov_config_t — see main.c.
 CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING=y
 CONFIG_WIFI_CFG_NETWORK_PROVISIONING_BLE=y
+# A product that uses one security version can drop the other two protocomm
+# schemes (about 8.5 KB with Security 1); wifi_cfg_init() then refuses the
+# dropped versions with ESP_ERR_NOT_SUPPORTED. Commented out here so main.c
+# can still switch between all three.
+# CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_0=n
+# CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_2=n

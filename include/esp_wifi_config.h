@@ -430,13 +430,16 @@ typedef enum {
     WIFI_PROV_ON_FAILURE = 0,
     WIFI_PROV_WHEN_UNPROVISIONED, ///< Start only if no saved networks exist
     WIFI_PROV_MANUAL,             ///< Only via wifi_cfg_start_provisioning() (e.g., button press)
-    /// [DISABLED] Start provisioning at init regardless of state. Currently
-    /// treated as WIFI_PROV_MANUAL — see the note in esp_wifi_config.c.
+    /// @deprecated Was meant to start provisioning at init regardless of
+    /// state, but has been [DISABLED] since 0.1.0: starting provisioning
+    /// fails when the application already owns the BLE stack.
+    /// wifi_cfg_init() replaces it with WIFI_PROV_MANUAL and logs a warning.
+    /// Use WIFI_PROV_MANUAL. Will be removed in 0.6.0.
     ///
     /// Moved off zero in 0.2.0. It used to be the value a zero-initialised
     /// config selected, so omitting `provisioning_mode` silently chose the one
     /// mode that does nothing.
-    WIFI_PROV_ALWAYS,
+    WIFI_PROV_ALWAYS __attribute__((deprecated("does nothing and will be removed in 0.6.0; use WIFI_PROV_MANUAL"))),
 } wifi_provisioning_mode_t;
 
 /**
@@ -447,11 +450,14 @@ typedef enum {
     /// the zero value — it is also the only one of the two that works.
     /// Only ever reached when `max_reconnect_attempts` is non-zero.
     WIFI_ON_RECONNECT_EXHAUSTED_RESTART = 0,
-    /// [DISABLED] Start provisioning + keep retrying. Currently treated as
-    /// "continue retrying indefinitely" — see the note in esp_wifi_config.c.
+    /// @deprecated Was meant to start provisioning and keep retrying, but
+    /// has been [DISABLED] since 0.1.0, for the same reason as
+    /// WIFI_PROV_ALWAYS. wifi_cfg_init() replaces it with
+    /// `max_reconnect_attempts = 0` (retry forever) and logs a warning.
+    /// Will be removed in 0.6.0.
     ///
     /// Moved off zero in 0.2.0, for the same reason as WIFI_PROV_ALWAYS.
-    WIFI_ON_RECONNECT_EXHAUSTED_PROVISION,
+    WIFI_ON_RECONNECT_EXHAUSTED_PROVISION __attribute__((deprecated("does nothing and will be removed in 0.6.0; use max_reconnect_attempts = 0"))),
 } wifi_reconnect_exhausted_action_t;
 
 /**
@@ -641,8 +647,9 @@ typedef void (*wifi_cfg_prov_on_creds_success_t)(void *ctx);
  * Additional endpoints can be supplied via `custom_endpoints`.
  *
  * Provisioning starts/stops via the existing provisioning_mode lifecycle —
- * the same modes (ALWAYS / ON_FAILURE / WHEN_UNPROVISIONED / MANUAL) drive
- * the wifi_prov_mgr session.
+ * the same modes (ON_FAILURE / WHEN_UNPROVISIONED / MANUAL) drive the
+ * wifi_prov_mgr session. The deprecated ALWAYS is replaced with MANUAL by
+ * wifi_cfg_init().
  */
 typedef struct {
     // ── BLE identity / discovery ─────────────────────────────────────────
@@ -667,7 +674,9 @@ typedef struct {
 
     // ── Security ─────────────────────────────────────────────────────────
     /// Security version to negotiate. WIFI_CFG_PROV_SECURITY_DEFAULT → use
-    /// the library default (currently Security 1).
+    /// the library default (currently Security 1). wifi_cfg_init() returns
+    /// ESP_ERR_NOT_SUPPORTED for a version turned off in protocomm's Kconfig
+    /// (CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_n).
     wifi_cfg_prov_security_t security;
     /// Proof-of-possession for Security 1. NULL or empty → no-PoP mode.
     /// Ignored for Security 0 and Security 2.
@@ -891,9 +900,9 @@ typedef struct {
     size_t default_var_count;           ///< Number of default variables
 
     // Retry / reconnect
-    uint8_t max_retry_per_network;      ///< Max retry per network. 0 → default 3 (CONFIG_WIFI_CFG_DEFAULT_RETRY)
-    uint32_t retry_interval_ms;         ///< Initial retry interval (ms). 0 → default 5000 (CONFIG_WIFI_CFG_RETRY_INTERVAL_MS)
-    uint32_t retry_max_interval_ms;     ///< Max retry interval for exponential backoff (ms). 0 → default 60000
+    uint8_t max_retry_per_network;      ///< Max retry per network. Default 3 (CONFIG_WIFI_CFG_DEFAULT_RETRY). 0 is kept: no connection is attempted (init warns)
+    uint32_t retry_interval_ms;         ///< Initial retry interval (ms). Default 5000 (CONFIG_WIFI_CFG_RETRY_INTERVAL_MS). 0 → init fails with ESP_ERR_INVALID_ARG
+    uint32_t retry_max_interval_ms;     ///< Max retry interval for exponential backoff (ms). Default 60000. 0 → init fails with ESP_ERR_INVALID_ARG
     /// Auto reconnect after a post-connect disconnect. **Default true**, set
     /// by WIFI_CFG_DEFAULT_CONFIG().
     ///
@@ -909,7 +918,7 @@ typedef struct {
     uint16_t max_reconnect_attempts;    ///< Max reconnect attempts after post-connect disconnect. Default 0 = infinite; 0 is a real value and is never re-defaulted.
     /// Action when `max_reconnect_attempts` is reached. Defaults to
     /// WIFI_ON_RECONNECT_EXHAUSTED_RESTART, which is both the zero value and
-    /// the only member that works — the other is [DISABLED]. Only ever
+    /// the only member that works — the other is deprecated. Only ever
     /// consulted when `max_reconnect_attempts` is non-zero.
     wifi_reconnect_exhausted_action_t on_reconnect_exhausted;
 
@@ -1021,7 +1030,8 @@ typedef struct {
  * config silently never reconnected. Two enums had `[DISABLED]` members
  * sitting on zero. Starting from a fully-populated struct removes the whole
  * class: zero means zero, `false` means false, and init does not rewrite what
- * you passed.
+ * you passed, apart from the two deprecated enumerators, which it replaces
+ * (see their docs).
  *
  * @warning A designated initialiser for a **nested struct replaces the whole
  * sub-struct**, so `{ WIFI_CFG_DEFAULTS, .default_ap = {.ssid = "x"} }` blanks
@@ -1183,7 +1193,7 @@ httpd_handle_t wifi_cfg_get_httpd(void);
  * Explicitly tear down the HTTPD server (only when the library owns it).
  * Intended for MANUAL provisioning mode with WIFI_HTTP_DISABLED where the
  * integrator controls the full lifecycle. Will refuse if provisioning is
- * active or if the reconnect constraint requires the server to stay alive.
+ * active.
  *
  * @return ESP_OK on success, ESP_ERR_INVALID_STATE if server cannot be stopped
  */
@@ -1254,7 +1264,8 @@ esp_err_t wifi_cfg_list_networks(wifi_network_t *networks, size_t max_count, siz
  * 
  * @param key Variable key (max 31 chars)
  * @param value Variable value (max 127 chars)
- * @return ESP_OK on success, ESP_ERR_NO_MEM if full
+ * @return ESP_OK on success, ESP_ERR_NO_MEM if full, or if the table
+ *         (allocated when the first variable is stored) cannot be allocated
  */
 esp_err_t wifi_cfg_set_var(const char *key, const char *value);
 
@@ -1533,8 +1544,9 @@ esp_err_t wifi_cfg_scan(wifi_scan_result_t *results, size_t max_count, size_t *c
 /**
  * @brief Factory reset
  *
- * Erases everything in NVS: networks, variables, AP config and auth
- * credentials. Restart afterwards, or call wifi_cfg_deinit() and init again.
+ * Erases everything in NVS: networks, variables, AP config and the
+ * deprecated auth credentials. Restart afterwards, or call wifi_cfg_deinit()
+ * and init again.
  * To re-provision without either, call wifi_cfg_start_provisioning(); this
  * function does not start provisioning on its own.
  *

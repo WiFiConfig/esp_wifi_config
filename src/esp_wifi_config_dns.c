@@ -8,152 +8,57 @@
 #include "esp_log.h"
 #include "lwip/sockets.h"
 #include "lwip/netdb.h"
-#include <string.h>
+#include "esp_wifi_config_dns_answer.h"
 
 static const char *TAG = "wifi_cfg_dns";
 
 #define DNS_PORT 53
-#define DNS_MAX_PACKET_SIZE 512
-
-// DNS Header structure
-typedef struct __attribute__((packed)) {
-    uint16_t id;
-    uint16_t flags;
-    uint16_t qdcount;
-    uint16_t ancount;
-    uint16_t nscount;
-    uint16_t arcount;
-} dns_header_t;
+/*
+ * dns_server_task's own stack, deliberately not WIFI_CFG_TASK_STACK_SIZE:
+ * that one is sized for the manager task's event callbacks, and raising it
+ * used to grow this task too.
+ *
+ * The task's frame is under 400 bytes, nearly all of it the packet buffer,
+ * but more than the frame runs here. recvfrom() frees the received pbuf on
+ * this stack, and for a Wi-Fi packet that hands the RX buffer back to the
+ * driver (esp_netif_free_rx_buffer), which can log an error through vprintf
+ * from down there: about 2.3 KB below the frame. With
+ * CONFIG_LWIP_TCPIP_CORE_LOCKING (Arduino's default) sendto() also runs
+ * lwIP's UDP output and the driver's TX path here, which is deeper still.
+ * Add the coprocessor save area and an interrupt frame, and only 4 KB has
+ * a real margin. Lower this only against a high-water mark measured on
+ * hardware, not a static estimate.
+ */
+#define DNS_TASK_STACK 4096
 
 static int dns_sock = -1;
 static bool dns_running = false;
-
-/**
- * @brief Parse DNS query and extract domain name
- */
-static int dns_parse_name(const uint8_t *data, int data_len, int offset, char *name, int max_len)
-{
-    int pos = 0;
-    int len;
-
-    while (offset < data_len && (len = data[offset]) != 0 && !(len & 0xC0)) {
-        if (pos > 0 && pos < max_len - 1) {
-            name[pos++] = '.';
-        }
-        offset++;
-        for (int i = 0; i < len && offset < data_len && pos < max_len - 1; i++) {
-            name[pos++] = data[offset++];
-        }
-    }
-    name[pos] = '\0';
-    return offset + 1;  // Skip null terminator
-}
-
-/**
- * @brief Build DNS response with AP IP
- */
-static int dns_build_response(const uint8_t *query, int query_len, uint8_t *response, uint32_t ap_ip)
-{
-    if (query_len < sizeof(dns_header_t)) {
-        return -1;
-    }
-
-    // Answer only a standard query (QR=0, OPCODE=0) with one question. Never
-    // answering a response also stops a spoofed packet from our own port 53
-    // looping back to it forever.
-    const dns_header_t *qhdr = (const dns_header_t *)query;
-    if ((ntohs(qhdr->flags) & 0xF800) != 0 || ntohs(qhdr->qdcount) != 1) {
-        return -1;
-    }
-
-    // Copy query to response
-    memcpy(response, query, query_len);
-
-    dns_header_t *header = (dns_header_t *)response;
-
-    // Set response flags
-    header->flags = htons(0x8180);  // Response, No error
-    header->ancount = htons(1);     // One answer
-    header->nscount = 0;            // Records after the question are dropped
-    header->arcount = 0;
-
-    // Find end of question section
-    int offset = sizeof(dns_header_t);
-    while (offset < query_len && response[offset] != 0) {
-        if (response[offset] & 0xC0) {
-            return -1;  // compression pointer or reserved label type
-        }
-        offset += response[offset] + 1;
-    }
-    offset += 5;  // Skip null + QTYPE + QCLASS
-    if (offset > query_len || offset + 16 > DNS_MAX_PACKET_SIZE) {
-        return -1;  // question runs past the packet, or no room for the answer
-    }
-
-    // Add answer section
-    // Name pointer to question
-    response[offset++] = 0xC0;
-    response[offset++] = 0x0C;
-
-    // Type A (1)
-    response[offset++] = 0x00;
-    response[offset++] = 0x01;
-
-    // Class IN (1)
-    response[offset++] = 0x00;
-    response[offset++] = 0x01;
-
-    // TTL (60 seconds)
-    response[offset++] = 0x00;
-    response[offset++] = 0x00;
-    response[offset++] = 0x00;
-    response[offset++] = 0x3C;
-
-    // Data length (4 bytes for IPv4)
-    response[offset++] = 0x00;
-    response[offset++] = 0x04;
-
-    // IP address (AP IP)
-    response[offset++] = (ap_ip >> 0) & 0xFF;
-    response[offset++] = (ap_ip >> 8) & 0xFF;
-    response[offset++] = (ap_ip >> 16) & 0xFF;
-    response[offset++] = (ap_ip >> 24) & 0xFF;
-
-    return offset;
-}
 
 /**
  * @brief DNS server task
  */
 static void dns_server_task(void *arg)
 {
-    uint8_t rx_buffer[DNS_MAX_PACKET_SIZE];
-    uint8_t tx_buffer[DNS_MAX_PACKET_SIZE];
+    // One buffer for both directions: the reply is the query plus a 16-byte
+    // answer, built in place by wcfg_dns_answer().
+    uint8_t buf[WCFG_DNS_BUF_SIZE];
     struct sockaddr_in client_addr;
     socklen_t addr_len = sizeof(client_addr);
 
-    ESP_LOGI(TAG, "DNS server task started");
+    ESP_LOGD(TAG, "DNS server task started");
 
     while (dns_running) {
-        int len = recvfrom(dns_sock, rx_buffer, sizeof(rx_buffer), 0,
+        int len = recvfrom(dns_sock, buf, sizeof(buf), 0,
                           (struct sockaddr *)&client_addr, &addr_len);
 
         if (len < 0) {
             // EAGAIN (11) is expected on socket timeout - ignore it
-            if (errno != EAGAIN && errno != EWOULDBLOCK && dns_running) {
-                ESP_LOGW(TAG, "DNS recvfrom error: %d", errno);
+            int err = errno;
+            if (err != EAGAIN && err != EWOULDBLOCK && dns_running) {
+                ESP_LOGW(TAG, "DNS recvfrom error: %d", err);
             }
             continue;
         }
-
-        if (len < (int)sizeof(dns_header_t)) {
-            continue;
-        }
-
-        // Parse query domain for logging
-        char domain[64] = {0};
-        dns_parse_name(rx_buffer, len, sizeof(dns_header_t), domain, sizeof(domain));
-        ESP_LOGD(TAG, "DNS query: %s", domain);
 
         // Get AP IP address
         uint32_t ap_ip = 0;
@@ -167,15 +72,29 @@ static void dns_server_task(void *arg)
             continue;
         }
 
-        // Build response
-        int resp_len = dns_build_response(rx_buffer, len, tx_buffer, ap_ip);
+        // Build response; 0 means a malformed or unsupported query: drop it
+        size_t resp_len = wcfg_dns_answer(buf, len, sizeof(buf), ap_ip);
         if (resp_len > 0) {
-            sendto(dns_sock, tx_buffer, resp_len, 0,
+            sendto(dns_sock, buf, resp_len, 0,
                   (struct sockaddr *)&client_addr, addr_len);
+            if (LOG_LOCAL_LEVEL >= ESP_LOG_DEBUG) {
+                // The reply is sent: turn its (validated) QNAME into a dotted
+                // name, with any byte that is not printable ASCII shown as '?'
+                for (size_t i = WCFG_DNS_HEADER_LEN, l; (l = buf[i]) != 0; i += l + 1) {
+                    buf[i] = '.';
+                    for (size_t j = i + 1; j <= i + l; j++) {
+                        if (buf[j] < 0x20 || buf[j] > 0x7E) {
+                            buf[j] = '?';
+                        }
+                    }
+                }
+                ESP_LOGD(TAG, "DNS query: %s", buf[WCFG_DNS_HEADER_LEN] ?
+                         (const char *)&buf[WCFG_DNS_HEADER_LEN + 1] : ".");
+            }
         }
     }
 
-    ESP_LOGI(TAG, "DNS server task stopped");
+    ESP_LOGD(TAG, "DNS server task stopped");
     vTaskDelete(NULL);
 }
 
@@ -217,7 +136,7 @@ esp_err_t wifi_cfg_dns_start(void)
     dns_running = true;
 
     // Create DNS server task
-    BaseType_t ret = xTaskCreate(dns_server_task, "dns_srv", WIFI_CFG_TASK_STACK_SIZE, NULL, WIFI_CFG_TASK_PRIORITY, NULL);
+    BaseType_t ret = xTaskCreate(dns_server_task, "dns_srv", DNS_TASK_STACK, NULL, WIFI_CFG_TASK_PRIORITY, NULL);
     if (ret != pdPASS) {
         ESP_LOGE(TAG, "Failed to create DNS task");
         dns_running = false;

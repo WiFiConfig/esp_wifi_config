@@ -26,6 +26,8 @@ wifi_cfg_init(&(wifi_cfg_config_t){
 ```
 
 The maximum number of variables is controlled by `CONFIG_WIFI_CFG_MAX_VARS` (default: 10).
+The table takes 160 bytes per variable and is allocated from the heap when the first
+variable is stored, so an application that never uses variables does not pay for it.
 
 ## C API Usage
 

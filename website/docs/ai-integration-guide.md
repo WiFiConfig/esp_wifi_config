@@ -85,8 +85,8 @@ This affects project setup but not runtime code.
 
 **Default recommendation:** `WIFI_PROV_ON_FAILURE`, which `WIFI_CFG_DEFAULTS` already supplies — omit the field entirely unless the user wants another mode.
 
-:::caution `WIFI_PROV_ALWAYS` is disabled
-The value still exists in the enum but is bypassed at runtime (treated as `WIFI_PROV_MANUAL` with a warning log). `wifi_prov_mgr_start_provisioning()` calls `nimble_port_init()`, which fails if the app has already brought up the BLE stack. There is no current path to "always-on BLE provisioning". For an always-accessible config UI, expose the SoftAP captive portal or REST API after provisioning completes instead.
+:::caution `WIFI_PROV_ALWAYS` is deprecated
+The value still exists in the enum, marked deprecated (to be removed in 0.6.0), but does nothing: `wifi_cfg_init()` replaces it with `WIFI_PROV_MANUAL` and logs a warning. `wifi_prov_mgr_start_provisioning()` calls `nimble_port_init()`, which fails if the app has already brought up the BLE stack. There is no always-on mode. The app can call `wifi_cfg_start_provisioning()` after `wifi_cfg_init()`, but the request runs only after the boot connection attempt, starting BLE network provisioning drops the station connection once, and it fails if the app owns the BLE stack. For an always-accessible config UI, prefer exposing the SoftAP captive portal or REST API after provisioning completes.
 :::
 
 ### Q5: Per-interface configuration
@@ -230,8 +230,8 @@ initialiser.
 | **Retry forever** (default) | omit both fields — `max_reconnect_attempts` defaults to 0 |
 | **After N failures, reboot** | `.max_reconnect_attempts = N` — `on_reconnect_exhausted` already defaults to `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` |
 
-:::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is disabled
-This option still exists in the enum but is bypassed at runtime (treated as `max_reconnect_attempts = 0` — keep retrying indefinitely — with a warning log). The re-enter-provisioning path called `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails when the app already owns the BLE stack. Use `_RESTART` or indefinite retry.
+:::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is deprecated
+This option still exists in the enum, marked deprecated (to be removed in 0.6.0), but does nothing: `wifi_cfg_init()` replaces it with `max_reconnect_attempts = 0` — keep retrying indefinitely — and logs a warning. The re-enter-provisioning path would call `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails when the app already owns the BLE stack. Use `_RESTART` or indefinite retry.
 :::
 
 ### Q9: Custom variables
@@ -365,7 +365,7 @@ void app_main(void)
         // -- Reconnection (Q8) --
         // auto_reconnect is true and max_reconnect_attempts is 0 from the
         // macro; on_reconnect_exhausted is already _RESTART (_PROVISION is
-        // disabled). Name these only to change them:
+        // deprecated). Name these only to change them:
         // .auto_reconnect = false,            // Q8a
         // .max_reconnect_attempts = 10,       // Q8b (0 = infinite)
 
@@ -447,7 +447,7 @@ void app_main(void)
 2. **Subscribe to events before `wifi_cfg_init()`** to catch events fired during initialization.
 3. **Use compound literals** for the config struct (the `&(wifi_cfg_config_t){...}` pattern) — this is idiomatic ESP-IDF C.
 4. **Always emit `WIFI_CFG_DEFAULTS` as the first initialiser** in the struct. `wifi_cfg_init()` does not patch fields left at zero: without the macro, `retry_interval_ms` is 0 and init returns `ESP_ERR_INVALID_ARG`, and `auto_reconnect` silently comes out `false`. If the user needs no overrides at all, `wifi_cfg_init(NULL)` is equivalent and simpler.
-5. **Do not set fields to their default values.** `provisioning_mode` and `on_reconnect_exhausted` default to `WIFI_PROV_ON_FAILURE` and `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` via the macro, so omit them unless the user chose something else. (`WIFI_PROV_ALWAYS` and `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` are `[DISABLED]`; `wifi_cfg_init()` logs a warning if either is selected.)
+5. **Do not set fields to their default values.** `provisioning_mode` and `on_reconnect_exhausted` default to `WIFI_PROV_ON_FAILURE` and `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` via the macro, so omit them unless the user chose something else. (`WIFI_PROV_ALWAYS` and `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` are deprecated and do nothing; naming either draws a compiler warning, and `wifi_cfg_init()` logs one.)
 6. **Include `#include "esp_console.h"`** only if CLI is enabled.
 
 ---
@@ -457,7 +457,7 @@ void app_main(void)
 1. **Must init NVS first**: Call `nvs_flash_init()` before `wifi_cfg_init()`. For robustness, handle `ESP_ERR_NVS_NO_FREE_PAGES` by erasing and re-initializing.
 2. **Events go to the default event loop** under the `WIFI_CFG_EVENT` base. Handlers run on the event loop task, not on the emitting task.
 3. **BLE requires Bluetooth enabled**: `CONFIG_BT_ENABLED=y` and either `CONFIG_BT_BLUEDROID_ENABLED=y` or `CONFIG_BT_NIMBLE_ENABLED=y`.
-4. **BLE needs larger partition table**: Use `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` when enabling BLE. On the ESP32-C5, BLE provisioning outgrows its 1.5 MB too; use a custom `partitions.csv` with a bigger `factory` app (the `with_ble` example uses 1984 KB). On the classic ESP32, NimBLE plus Wi-Fi can run out of IRAM; `CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y` frees several KB.
+4. **BLE needs larger partition table**: Use `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` when enabling BLE. On the ESP32-C5, BLE provisioning outgrows its 1.5 MB too; use a custom `partitions.csv` with a bigger `factory` app (the `with_ble` example uses 1984 KB). On the classic ESP32, NimBLE plus Wi-Fi can run out of IRAM; `CONFIG_FREERTOS_PLACE_FUNCTIONS_INTO_FLASH=y` frees about 11 KB. The BLE host's GATT client, central role and (for Improv) pairing support are never used and can be turned off to save flash; see [Reducing Footprint](./guides/reducing-footprint).
 5. **NimBLE needs stack size**: Set `CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144` when using NimBLE.
 6. **Improv BLE works with both NimBLE and Bluedroid.**
 7. **Network Provisioning BLE and Improv BLE are mutually exclusive**: `CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING` and `CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE` cannot be enabled together — they each want to own the BLE GAP advertising and the host stack. Improv Serial is independent of BLE and remains safe alongside Network Provisioning.
@@ -481,8 +481,8 @@ answer differs:
 | `retry_interval_ms` | `5000` | **0 → `ESP_ERR_INVALID_ARG`** |
 | `retry_max_interval_ms` | `60000` | Exponential backoff cap. **0 → `ESP_ERR_INVALID_ARG`** |
 | `max_reconnect_attempts` | `0` | 0 = infinite |
-| `on_reconnect_exhausted` | `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` | `_PROVISION` is `[DISABLED]` |
-| `provisioning_mode` | `WIFI_PROV_ON_FAILURE` | `WIFI_PROV_ALWAYS` is `[DISABLED]` |
+| `on_reconnect_exhausted` | `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` | `_PROVISION` is deprecated |
+| `provisioning_mode` | `WIFI_PROV_ON_FAILURE` | `WIFI_PROV_ALWAYS` is deprecated |
 | `provisioning_teardown_delay_ms` | `0` | Recommend 5000 for captive portal |
 | `http_post_prov_mode` | `WIFI_HTTP_FULL` | |
 | `default_ap.ssid` | `"ESP32-Config"` | `WIFI_CFG_DEFAULT_AP_SSID` |
@@ -507,7 +507,7 @@ answer differs:
 If the user describes their use case in general terms, map to these common configurations:
 
 `ON_FAILURE` is the default, so those rows need no `provisioning_mode`
-field at all. `WIFI_PROV_ALWAYS` is `[DISABLED]` — never recommend it; for
+field at all. `WIFI_PROV_ALWAYS` is deprecated — never recommend it; for
 an always-reachable config surface, keep `http_post_prov_mode =
 WIFI_HTTP_FULL` instead.
 

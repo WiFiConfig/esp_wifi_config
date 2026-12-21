@@ -75,7 +75,7 @@ wifi_status_t ESPWiFiConfig::status() const
     wifi_cfg_get_status(&value);
     return value;
 }
-bool ESPWiFiConfig::connected() const { return status().state == WIFI_STATE_CONNECTED; }
+bool ESPWiFiConfig::connected() const { return wifi_cfg_is_connected(); }
 esp_err_t ESPWiFiConfig::onEvent(esp_event_handler_t callback, void *context)
 {
     if (!callback) return ESP_ERR_INVALID_ARG;

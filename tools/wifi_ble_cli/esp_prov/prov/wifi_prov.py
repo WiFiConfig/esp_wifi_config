@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2018-2024 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
+# Modified for esp_wifi_config; see ../VENDORED.md.
 #
 # APIs for interpreting and creating protobuf packets for Wi-Fi provisioning
 import proto

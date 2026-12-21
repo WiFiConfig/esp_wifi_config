@@ -74,7 +74,7 @@ interface is currently active. It is separate from the standard `prov.cap` list.
 
 | Field | Type |
 |---|---|
-| `provisioning_mode` | String: `on_failure`, `when_unprovisioned`, `manual`, or `always` |
+| `provisioning_mode` | String: `on_failure`, `when_unprovisioned`, or `manual` (the deprecated `WIFI_PROV_ALWAYS` reports `manual`) |
 | `max_retry_per_network` | Number |
 | `retry_interval_ms` | Number |
 | `retry_max_interval_ms` | Number |

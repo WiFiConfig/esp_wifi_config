@@ -6,7 +6,7 @@
 #include "esp_wifi_config_priv.h"
 #include "esp_log.h"
 #include "esp_mac.h"
-#include "lwip/sockets.h"
+#include "lwip/ip4_addr.h"
 #include <string.h>
 
 #if WIFI_CFG_SOFTAP
@@ -59,7 +59,7 @@ esp_err_t wifi_cfg_start_ap(const wifi_cfg_ap_config_t *config)
 {
     if (!g_wifi_cfg) return ESP_ERR_INVALID_STATE;
     
-    const wifi_cfg_ap_config_t *ap_cfg = config ? config : &g_wifi_cfg->ap_config;
+    const wifi_cfg_ap_config_t *ap_cfg = config ? config : &g_wifi_cfg->config.default_ap;
     
     // Mark as active immediately to prevent reconnect races
     g_wifi_cfg->ap_active = true;
@@ -100,10 +100,12 @@ esp_err_t wifi_cfg_start_ap(const wifi_cfg_ap_config_t *config)
     if (ap_cfg->ip[0]) {
         esp_netif_dhcps_stop(g_wifi_cfg->ap_netif);
         
+        // ip4addr_aton() is what inet_pton(AF_INET, ...) runs; calling it
+        // directly keeps lwIP's IPv6 parser out of the image.
         esp_netif_ip_info_t ip_info = {0};
-        inet_pton(AF_INET, ap_cfg->ip, &ip_info.ip);
-        inet_pton(AF_INET, ap_cfg->netmask[0] ? ap_cfg->netmask : "255.255.255.0", &ip_info.netmask);
-        inet_pton(AF_INET, ap_cfg->gateway[0] ? ap_cfg->gateway : ap_cfg->ip, &ip_info.gw);
+        ip4addr_aton(ap_cfg->ip, (ip4_addr_t *)&ip_info.ip);
+        ip4addr_aton(ap_cfg->netmask[0] ? ap_cfg->netmask : "255.255.255.0", (ip4_addr_t *)&ip_info.netmask);
+        ip4addr_aton(ap_cfg->gateway[0] ? ap_cfg->gateway : ap_cfg->ip, (ip4_addr_t *)&ip_info.gw);
         
         esp_netif_set_ip_info(g_wifi_cfg->ap_netif, &ip_info);
         esp_netif_dhcps_start(g_wifi_cfg->ap_netif);
@@ -206,7 +208,7 @@ esp_err_t wifi_cfg_set_ap_config(const wifi_cfg_ap_config_t *config)
 {
     if (!g_wifi_cfg || !config) return ESP_ERR_INVALID_ARG;
     
-    memcpy(&g_wifi_cfg->ap_config, config, sizeof(wifi_cfg_ap_config_t));
+    memcpy(&g_wifi_cfg->config.default_ap, config, sizeof(wifi_cfg_ap_config_t));
     wifi_cfg_nvs_save_ap_config(config);
     
     if (g_wifi_cfg->ap_active) {
@@ -219,7 +221,7 @@ esp_err_t wifi_cfg_set_ap_config(const wifi_cfg_ap_config_t *config)
 esp_err_t wifi_cfg_get_ap_config(wifi_cfg_ap_config_t *config)
 {
     if (!g_wifi_cfg || !config) return ESP_ERR_INVALID_ARG;
-    memcpy(config, &g_wifi_cfg->ap_config, sizeof(wifi_cfg_ap_config_t));
+    memcpy(config, &g_wifi_cfg->config.default_ap, sizeof(wifi_cfg_ap_config_t));
     return ESP_OK;
 }
 
@@ -276,6 +278,15 @@ esp_err_t wifi_cfg_stop_http(void)
 // Variable Management
 // =============================================================================
 
+// Index of the variable named `key`, or -1. Caller holds the lock.
+static int find_var(const char *key)
+{
+    for (size_t i = 0; i < g_wifi_cfg->var_count; i++) {
+        if (strcmp(g_wifi_cfg->vars[i].key, key) == 0) return (int)i;
+    }
+    return -1;
+}
+
 esp_err_t wifi_cfg_set_var(const char *key, const char *value)
 {
     if (!g_wifi_cfg || !key || !value) return ESP_ERR_INVALID_ARG;
@@ -289,40 +300,31 @@ esp_err_t wifi_cfg_set_var(const char *key, const char *value)
     }
 
     wifi_cfg_lock();
-    
-    for (size_t i = 0; i < g_wifi_cfg->var_count; i++) {
-        if (strcmp(g_wifi_cfg->vars[i].key, key) == 0) {
-            strncpy(g_wifi_cfg->vars[i].value, value, sizeof(g_wifi_cfg->vars[i].value) - 1);
-            wifi_cfg_nvs_save_vars(g_wifi_cfg->vars, g_wifi_cfg->var_count);
+
+    int i = find_var(key);
+    if (i < 0) {
+        if (g_wifi_cfg->var_count >= WIFI_CFG_MAX_VARS) {
             wifi_cfg_unlock();
-            
-            wifi_var_t var;
-            strncpy(var.key, key, sizeof(var.key) - 1);
-            strncpy(var.value, value, sizeof(var.value) - 1);
-            wifi_cfg_event_post(WIFI_CFG_EVENT_VAR_CHANGED, &var, sizeof(var));
-            return ESP_OK;
+            return ESP_ERR_NO_MEM;
         }
+        // First variable since init or a factory reset: the table is
+        // allocated whole, once, rather than grown (see wifi_cfg_ctx_t).
+        if (!g_wifi_cfg->vars) {
+            g_wifi_cfg->vars = calloc(WIFI_CFG_MAX_VARS, sizeof(wifi_var_t));
+            if (!g_wifi_cfg->vars) {
+                wifi_cfg_unlock();
+                return ESP_ERR_NO_MEM;
+            }
+        }
+        i = g_wifi_cfg->var_count++;
+        strncpy(g_wifi_cfg->vars[i].key, key, sizeof(g_wifi_cfg->vars[i].key) - 1);
     }
-    
-    if (g_wifi_cfg->var_count >= WIFI_CFG_MAX_VARS) {
-        wifi_cfg_unlock();
-        return ESP_ERR_NO_MEM;
-    }
-    
-    strncpy(g_wifi_cfg->vars[g_wifi_cfg->var_count].key, key, 
-            sizeof(g_wifi_cfg->vars[0].key) - 1);
-    strncpy(g_wifi_cfg->vars[g_wifi_cfg->var_count].value, value, 
-            sizeof(g_wifi_cfg->vars[0].value) - 1);
-    g_wifi_cfg->var_count++;
-    
+    strncpy(g_wifi_cfg->vars[i].value, value, sizeof(g_wifi_cfg->vars[i].value) - 1);
     wifi_cfg_nvs_save_vars(g_wifi_cfg->vars, g_wifi_cfg->var_count);
+    wifi_var_t var = g_wifi_cfg->vars[i];
     wifi_cfg_unlock();
-    
-    wifi_var_t var = {0};
-    strncpy(var.key, key, sizeof(var.key) - 1);
-    strncpy(var.value, value, sizeof(var.value) - 1);
+
     wifi_cfg_event_post(WIFI_CFG_EVENT_VAR_CHANGED, &var, sizeof(var));
-    
     return ESP_OK;
 }
 
@@ -331,18 +333,14 @@ esp_err_t wifi_cfg_get_var(const char *key, char *value, size_t max_len)
     if (!g_wifi_cfg || !key || !value) return ESP_ERR_INVALID_ARG;
     
     wifi_cfg_lock();
-    
-    for (size_t i = 0; i < g_wifi_cfg->var_count; i++) {
-        if (strcmp(g_wifi_cfg->vars[i].key, key) == 0) {
-            strncpy(value, g_wifi_cfg->vars[i].value, max_len - 1);
-            value[max_len - 1] = '\0';
-            wifi_cfg_unlock();
-            return ESP_OK;
-        }
+    int i = find_var(key);
+    if (i >= 0) {
+        strncpy(value, g_wifi_cfg->vars[i].value, max_len - 1);
+        value[max_len - 1] = '\0';
     }
-    
     wifi_cfg_unlock();
-    return ESP_ERR_NOT_FOUND;
+
+    return i >= 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t wifi_cfg_del_var(const char *key)
@@ -351,23 +349,19 @@ esp_err_t wifi_cfg_del_var(const char *key)
     
     wifi_cfg_lock();
     
-    for (size_t i = 0; i < g_wifi_cfg->var_count; i++) {
-        if (strcmp(g_wifi_cfg->vars[i].key, key) == 0) {
-            wifi_var_t var = {0};
-            strncpy(var.key, key, sizeof(var.key) - 1);
-            
-            for (size_t j = i; j < g_wifi_cfg->var_count - 1; j++) {
-                g_wifi_cfg->vars[j] = g_wifi_cfg->vars[j + 1];
-            }
-            g_wifi_cfg->var_count--;
-            wifi_cfg_nvs_save_vars(g_wifi_cfg->vars, g_wifi_cfg->var_count);
-            wifi_cfg_unlock();
-            
-            wifi_cfg_event_post(WIFI_CFG_EVENT_VAR_CHANGED, &var, sizeof(var));
-            return ESP_OK;
-        }
+    int i = find_var(key);
+    if (i < 0) {
+        wifi_cfg_unlock();
+        return ESP_ERR_NOT_FOUND;
     }
-    
+    g_wifi_cfg->var_count--;
+    memmove(&g_wifi_cfg->vars[i], &g_wifi_cfg->vars[i + 1],
+            (g_wifi_cfg->var_count - i) * sizeof(wifi_var_t));
+    wifi_cfg_nvs_save_vars(g_wifi_cfg->vars, g_wifi_cfg->var_count);
     wifi_cfg_unlock();
-    return ESP_ERR_NOT_FOUND;
+
+    wifi_var_t var = {0};
+    strncpy(var.key, key, sizeof(var.key) - 1);
+    wifi_cfg_event_post(WIFI_CFG_EVENT_VAR_CHANGED, &var, sizeof(var));
+    return ESP_OK;
 }

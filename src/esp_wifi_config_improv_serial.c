@@ -112,15 +112,6 @@ static bool s_port_installed = false;
 
 #ifndef ARDUINO_ARCH_ESP32
 
-static const char *port_name(serial_port_t port)
-{
-    switch (port) {
-        case PORT_UART: return "UART";
-        case PORT_USJ:  return "USB-Serial-JTAG";
-        default:        return "no port";
-    }
-}
-
 static bool uart_is_console(uart_port_t uart_num)
 {
 #ifdef CONFIG_ESP_CONSOLE_UART
@@ -360,7 +351,7 @@ static void port_set(serial_port_t want)
     } else if (want != PORT_NONE) {
         ESP_LOGE(TAG, "Improv Serial has no port: %s", esp_err_to_name(ret));
     } else if (was != PORT_NONE) {
-        ESP_LOGI(TAG, "Improv Serial released %s", port_name(was));
+        ESP_LOGI(TAG, "Improv Serial released its port");
     }
 }
 
@@ -389,6 +380,9 @@ static int port_read(uint8_t *byte, TickType_t ticks)
 /**
  * Build and send an Improv Serial packet on the current port.
  * Format: "IMPROV" + version + type + length + data + checksum
+ *
+ * Also the response callback handed to the protocol core, whose packets it
+ * frames as they are.
  */
 static void serial_send_packet(uint8_t type, const uint8_t *data, size_t len)
 {
@@ -466,36 +460,17 @@ static void serial_send_packet(uint8_t type, const uint8_t *data, size_t len)
 #endif
 }
 
-static void serial_send_state(void)
-{
-    uint8_t state = wifi_cfg_improv_get_state();
-    serial_send_packet(IMPROV_SERIAL_TYPE_CURRENT_STATE, &state, 1);
-}
-
-static void serial_send_error(void)
-{
-    uint8_t error = wifi_cfg_improv_get_error();
-    serial_send_packet(IMPROV_SERIAL_TYPE_ERROR_STATE, &error, 1);
-}
-
 // =============================================================================
-// Response callback (from protocol core -> serial TX)
+// State change notification (from protocol core)
 // =============================================================================
 
-static void serial_response_cb(uint8_t type, const uint8_t *data, size_t len)
+void wifi_cfg_improv_serial_on_state(improv_state_t state, improv_error_t error)
 {
-    serial_send_packet(type, data, len);
-}
-
-// =============================================================================
-// State change callback
-// =============================================================================
-
-static void serial_state_change_cb(improv_state_t state, improv_error_t error)
-{
-    serial_send_state();
+    uint8_t value = state;
+    serial_send_packet(IMPROV_SERIAL_TYPE_CURRENT_STATE, &value, 1);
     if (error != IMPROV_ERROR_NONE) {
-        serial_send_error();
+        value = error;
+        serial_send_packet(IMPROV_SERIAL_TYPE_ERROR_STATE, &value, 1);
     }
 }
 
@@ -625,14 +600,15 @@ static void serial_rx_task(void *param)
                              * near it; passing it anyway keeps the ceiling
                              * stated rather than assumed. */
                             wifi_cfg_improv_handle_rpc(rx_buf, pkt_len,
-                                                       serial_response_cb,
+                                                       serial_send_packet,
                                                        IMPROV_TRANSPORT_SERIAL,
                                                        IMPROV_SERIAL_MAX_DATA - 2);
                             break;
 
                         case IMPROV_SERIAL_TYPE_CURRENT_STATE:
-                            // Request for current state
-                            serial_send_state();
+                            // Request for current state: the state alone
+                            wifi_cfg_improv_serial_on_state(wifi_cfg_improv_get_state(),
+                                                            IMPROV_ERROR_NONE);
                             break;
 
                         default:
@@ -699,11 +675,8 @@ esp_err_t wifi_cfg_improv_serial_init(void)
         if (!s_rx_stopped) return ESP_ERR_NO_MEM;
     }
 
-    // Register state-change callback
-    wifi_cfg_improv_register_state_cb(serial_state_change_cb);
-
     s_configured = true;
-    ESP_LOGI(TAG, "Improv Serial initialized");
+    ESP_LOGD(TAG, "Improv Serial initialized");
     return ESP_OK;
 }
 

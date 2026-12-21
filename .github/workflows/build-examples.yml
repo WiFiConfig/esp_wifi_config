@@ -2,7 +2,7 @@ name: Build Examples
 
 on:
   push:
-    branches: [main, feat/gh_actions, feature/arduino-support]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -61,3 +61,67 @@ jobs:
           . $IDF_PATH/export.sh
           idf.py set-target ${{ matrix.idf_target }}
           idf.py build
+
+  log-level:
+    # CONFIG_WIFI_CFG_LOG_LEVEL must change the library's own sources and
+    # nothing else -- not the application files that include
+    # esp_wifi_config.h. Build basic at both ends of the range and check the
+    # image: the example's own Info line always stays, and the library's
+    # lines come and go with the setting.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        level: [NONE, DEBUG]
+
+    container:
+      image: espressif/idf:v5.5.7
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build basic with CONFIG_WIFI_CFG_LOG_LEVEL_${{ matrix.level }}
+        working-directory: examples/basic
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          echo "CONFIG_WIFI_CFG_LOG_LEVEL_${{ matrix.level }}=y" > log-level.defaults
+          idf.py -D IDF_TARGET=esp32 -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;log-level.defaults" build
+          bin=build/wifi_cfg_basic.bin
+          has() { grep -aqF "$1" "$bin"; }
+          has "Got IP address" || { echo "::error::the example's own Info line was compiled out"; exit 1; }
+          if [ "${{ matrix.level }}" = NONE ]; then
+            if has "networks configured" || has "not a usable backoff"; then
+              echo "::error::library log lines survived CONFIG_WIFI_CFG_LOG_LEVEL_NONE"; exit 1
+            fi
+          else
+            has "Ignoring disconnect from" || { echo "::error::library Debug line missing"; exit 1; }
+          fi
+
+  optimize-perf:
+    # The matrix above builds at ESP-IDF's default -Os. At -O2 GCC sees more
+    # (string lengths, for -Wstringop-truncation) and warns where -Os does not,
+    # and ESP-IDF's -Werror makes those warnings fatal. These four examples
+    # between them compile every library source but the Bluedroid backend and
+    # Improv Serial.
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        example: [with_ble, with_cli, with_improv, with_webui]
+
+    container:
+      image: espressif/idf:v5.5.7
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build ${{ matrix.example }} for esp32c6 at -O2
+        working-directory: examples/${{ matrix.example }}
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          echo "CONFIG_COMPILER_OPTIMIZATION_PERF=y" > optimize-perf.defaults
+          idf.py -D IDF_TARGET=esp32c6 -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;optimize-perf.defaults" build

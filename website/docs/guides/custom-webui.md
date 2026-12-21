@@ -85,8 +85,9 @@ on the wire.
 ### Content types
 
 The server auto-sets `Content-Type` from the file extension. Supported
-extensions: `.html`, `.css`, `.js`, `.json`, `.svg`, `.png`. Unknown
-extensions fall back to `application/octet-stream`.
+extensions: `.html`, `.css`, `.js`, `.json`, `.svg`, `.png`, `.ico`,
+`.jpg`/`.jpeg`, `.woff2`, `.woff`, `.ttf`, `.gif`, `.webp`. Unknown
+extensions fall back to `text/plain`.
 
 ## Minimal HTML Template
 
