@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Security
+
+- Captive DNS: a crafted query from any client on the SoftAP (open by
+  default) could make the responder write past the end of its reply buffer
+  on the DNS task's stack, read past its receive buffer, and send back stale
+  bytes from earlier replies to other clients. Queries are now parsed with
+  every label bounded to the packet, and compressed or malformed names are
+  dropped.
+- Captive DNS: the responder no longer answers DNS responses, non-standard
+  opcodes, or queries with other than one question. Answering responses let
+  a single packet spoofed from the access point's own port 53 make it answer
+  its own replies in an endless loop until the portal stopped.
+- Fallback portal page (served at `/` when `CONFIG_WIFI_CFG_ENABLE_WEBUI=n`,
+  the ESP-IDF default): scan-result SSIDs, and the status and connect messages, were
+  inserted with `innerHTML`. A nearby access point broadcasting an SSID such
+  as `<img src=x onerror=…>` could therefore run script on the portal's
+  origin, which with HTTP auth off (the default) can call the REST API: save
+  networks, connect, factory reset. All such text is now set with
+  `textContent`. Selecting a network whose SSID contains quotes now also
+  fills the SSID field correctly.
+
+
 ## [0.5.0] — 2026-12-20 - Manual provisioning, ESP32-C5, Improv Serial over USB
 
 ### Added

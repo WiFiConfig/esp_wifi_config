@@ -31,17 +31,17 @@ static bool dns_running = false;
 /**
  * @brief Parse DNS query and extract domain name
  */
-static int dns_parse_name(const uint8_t *data, int offset, char *name, int max_len)
+static int dns_parse_name(const uint8_t *data, int data_len, int offset, char *name, int max_len)
 {
     int pos = 0;
     int len;
 
-    while ((len = data[offset]) != 0) {
+    while (offset < data_len && (len = data[offset]) != 0 && !(len & 0xC0)) {
         if (pos > 0 && pos < max_len - 1) {
             name[pos++] = '.';
         }
         offset++;
-        for (int i = 0; i < len && pos < max_len - 1; i++) {
+        for (int i = 0; i < len && offset < data_len && pos < max_len - 1; i++) {
             name[pos++] = data[offset++];
         }
     }
@@ -58,6 +58,14 @@ static int dns_build_response(const uint8_t *query, int query_len, uint8_t *resp
         return -1;
     }
 
+    // Answer only a standard query (QR=0, OPCODE=0) with one question. Never
+    // answering a response also stops a spoofed packet from our own port 53
+    // looping back to it forever.
+    const dns_header_t *qhdr = (const dns_header_t *)query;
+    if ((ntohs(qhdr->flags) & 0xF800) != 0 || ntohs(qhdr->qdcount) != 1) {
+        return -1;
+    }
+
     // Copy query to response
     memcpy(response, query, query_len);
 
@@ -66,13 +74,21 @@ static int dns_build_response(const uint8_t *query, int query_len, uint8_t *resp
     // Set response flags
     header->flags = htons(0x8180);  // Response, No error
     header->ancount = htons(1);     // One answer
+    header->nscount = 0;            // Records after the question are dropped
+    header->arcount = 0;
 
     // Find end of question section
     int offset = sizeof(dns_header_t);
     while (offset < query_len && response[offset] != 0) {
+        if (response[offset] & 0xC0) {
+            return -1;  // compression pointer or reserved label type
+        }
         offset += response[offset] + 1;
     }
     offset += 5;  // Skip null + QTYPE + QCLASS
+    if (offset > query_len || offset + 16 > DNS_MAX_PACKET_SIZE) {
+        return -1;  // question runs past the packet, or no room for the answer
+    }
 
     // Add answer section
     // Name pointer to question
@@ -136,7 +152,7 @@ static void dns_server_task(void *arg)
 
         // Parse query domain for logging
         char domain[64] = {0};
-        dns_parse_name(rx_buffer, sizeof(dns_header_t), domain, sizeof(domain));
+        dns_parse_name(rx_buffer, len, sizeof(dns_header_t), domain, sizeof(domain));
         ESP_LOGD(TAG, "DNS query: %s", domain);
 
         // Get AP IP address

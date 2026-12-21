@@ -945,18 +945,24 @@ static const char *simple_page_html =
     "</div>"
     "<script>"
     "const API='/api/wifi';"
-    "function msg(t,ok){document.getElementById('msg').innerHTML='<div class=\"msg '+(ok?'ok':'err')+'\">'+t+'</div>';}"
+    /* An SSID is whatever anyone in radio range chooses to broadcast, so
+       nothing from the API is ever parsed as markup: text goes in through
+       textContent. */
+    "function msg(t,ok){const m=document.getElementById('msg');"
+    "m.className='msg '+(ok?'ok':'err');m.textContent=t;}"
     "function busy(b){const c=document.getElementById('connectBtn');"
     "c.disabled=b;c.textContent=b?'Connecting...':'Connect';"
     "document.getElementById('scanBtn').disabled=b;}"
     "async function scan(){"
-    "document.getElementById('nets').innerHTML='<p>Scanning...</p>';"
+    "const l=document.getElementById('nets');"
+    "l.textContent='Scanning...';"
     "try{const r=await fetch(API+'/scan');const d=await r.json();"
-    "let h='';d.networks.forEach(n=>{"
-    "h+='<div class=\"net\" onclick=\"document.getElementById(\\'ssid\\').value=\\''+n.ssid+'\\'\">'+"
-    "n.ssid+' ('+n.rssi+' dBm)</div>';});"
-    "document.getElementById('nets').innerHTML=h||'<p>No networks</p>';"
-    "}catch(e){document.getElementById('nets').innerHTML='<p>Scan failed</p>';}}"
+    "l.textContent=d.networks.length?'':'No networks';"
+    "d.networks.forEach(n=>{const e=document.createElement('div');"
+    "e.className='net';e.textContent=n.ssid+' ('+n.rssi+' dBm)';"
+    "e.onclick=()=>{document.getElementById('ssid').value=n.ssid;};"
+    "l.appendChild(e);});"
+    "}catch(e){l.textContent='Scan failed';}}"
     /* Poll /status so 'Connecting...' ends by itself: on success, on a refused
        association, or after the timeout -- a button that greys out forever is
        worse than one that was never disabled. A fetch that throws is the AP
