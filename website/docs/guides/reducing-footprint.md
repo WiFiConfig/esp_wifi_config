@@ -38,9 +38,9 @@ ESP-IDF does not support BLE 4.2 and 5.0 features together, so set
 BLE 5.0 itself: on the ESP32-S3 that saves another 47 KB of flash
 (`with_improv`, ESP-IDF 5.5).
 
-`CONFIG_BT_NIMBLE_SECURITY_ENABLE=n` needs a library release newer than
-0.5.0: with 0.5.0, Improv BLE on NimBLE fails to build without the security
-manager (`-Werror=unused-value`). On 0.5.0, leave that line out.
+`CONFIG_BT_NIMBLE_SECURITY_ENABLE=n` needs 0.5.1 or later: with 0.5.0, Improv
+BLE on NimBLE fails to build without the security manager
+(`-Werror=unused-value`). On 0.5.0, leave that line out.
 
 Keep the security manager (`BT_NIMBLE_SECURITY_ENABLE`, `BT_BLE_SMP_ENABLE`)
 for Network Provisioning: protocomm sets up pairing parameters, and
@@ -78,8 +78,8 @@ CONFIG_WIFI_CFG_ENABLE_SOFTAP=n
 CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n
 ```
 
-This saves about 46 KB on top of the portal's own saving. In library releases
-newer than 0.5.0, `CONFIG_WIFI_CFG_ENABLE_SOFTAP` depends on
+This saves about 46 KB on top of the portal's own saving. From 0.5.1,
+`CONFIG_WIFI_CFG_ENABLE_SOFTAP` depends on
 `CONFIG_ESP_WIFI_SOFTAP_SUPPORT`, so the second line alone also turns the
 portal off, and the Web UI with it, without a warning. With 0.5.0 it fails to
 link instead; set both.
