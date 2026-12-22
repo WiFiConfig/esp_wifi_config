@@ -42,28 +42,44 @@ esp_err_t wifi_cfg_webui_set_asset_provider(wifi_cfg_webui_asset_provider_t prov
 {
     s_asset_provider = provider;
     s_asset_provider_ctx = provider ? ctx : NULL;
-    ESP_LOGI(TAG, "Asset provider %s", provider ? "registered" : "cleared");
+    ESP_LOGD(TAG, "Asset provider %s", provider ? "registered" : "cleared");
     return ESP_OK;
 }
 
 /**
  * @brief Determine MIME content type from file path
+ *
+ * The first extension found anywhere in the path wins, so a pre-compressed
+ * "app.js.gz" is still JavaScript. That makes the order matter: ".json" has to
+ * come before ".js", which it contains, and ".woff2" before ".woff".
  */
 static const char *get_content_type(const char *filepath)
 {
-    if (strstr(filepath, ".html")) return "text/html";
-    if (strstr(filepath, ".js"))   return "application/javascript";
-    if (strstr(filepath, ".css"))  return "text/css";
-    if (strstr(filepath, ".json")) return "application/json";
-    if (strstr(filepath, ".png"))  return "image/png";
-    if (strstr(filepath, ".svg"))  return "image/svg+xml";
-    if (strstr(filepath, ".ico"))  return "image/x-icon";
-    if (strstr(filepath, ".jpg") || strstr(filepath, ".jpeg")) return "image/jpeg";
-    if (strstr(filepath, ".woff2")) return "font/woff2";
-    if (strstr(filepath, ".woff")) return "font/woff";
-    if (strstr(filepath, ".ttf"))  return "font/ttf";
-    if (strstr(filepath, ".gif"))  return "image/gif";
-    if (strstr(filepath, ".webp")) return "image/webp";
+    /* "extension\0type\0" pairs, ended by an empty extension. One blob rather
+     * than a table of pointer pairs, which would cost eight bytes a row. */
+    static const char types[] =
+        ".html\0"  "text/html\0"
+        ".json\0"  "application/json\0"
+        ".js\0"    "application/javascript\0"
+        ".css\0"   "text/css\0"
+        ".png\0"   "image/png\0"
+        ".svg\0"   "image/svg+xml\0"
+        ".ico\0"   "image/x-icon\0"
+        ".jpg\0"   "image/jpeg\0"
+        ".jpeg\0"  "image/jpeg\0"
+        ".woff2\0" "font/woff2\0"
+        ".woff\0"  "font/woff\0"
+        ".ttf\0"   "font/ttf\0"
+        ".gif\0"   "image/gif\0"
+        ".webp\0"  "image/webp\0";
+
+    for (const char *ext = types; *ext; ) {
+        const char *type = ext + strlen(ext) + 1;
+        if (strstr(filepath, ext)) {
+            return type;
+        }
+        ext = type + strlen(type) + 1;
+    }
     return "text/plain";
 }
 

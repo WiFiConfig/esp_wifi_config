@@ -18,6 +18,7 @@
 
 #include "esp_wifi_config_ble_int.h"
 #include "esp_wifi_config_improv.h"
+#include "esp_wifi_config_log.h"
 #include "esp_log.h"
 #include <string.h>
 
@@ -26,6 +27,10 @@
 #include "esp_gatts_api.h"
 #include "esp_bt_main.h"
 #include "esp_gatt_common_api.h"
+
+#if !defined(CONFIG_BT_BLE_42_FEATURES_SUPPORTED)
+#error "Improv BLE on Bluedroid advertises with the legacy (BLE 4.2) GAP API: set CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y (and, unless the app uses BLE 5.0 itself, CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n)"
+#endif
 
 static const char *TAG = "wifi_cfg_ble_bd";
 
@@ -42,7 +47,7 @@ static esp_bd_addr_t s_remote_bda = {0};
 // Primary adv: Improv 128-bit UUID + service data (state + capabilities).
 // Scan response: device name + nothing else (kept short for compatibility).
 
-static uint8_t improv_adv_svc_uuid128[] = IMPROV_BLE_SVC_UUID_128;
+static const uint8_t improv_adv_svc_uuid128[] = IMPROV_BLE_SVC_UUID_128;
 
 static uint8_t improv_svc_data[] = {
     0x77, 0x46,                     // UUID16 0x4677 little-endian
@@ -51,25 +56,28 @@ static uint8_t improv_svc_data[] = {
     0x00, 0x00, 0x00, 0x00,        // Reserved
 };
 
-static esp_ble_adv_data_t adv_data = {
+// The adv structs below never change, so they live in flash. Bluedroid's
+// config/start calls take non-const pointers but only copy the argument
+// (esp_gap_ble_api.c), so the casts at the call sites are safe.
+static const esp_ble_adv_data_t adv_data = {
     .set_scan_rsp = false,
     .include_name = false,
     .include_txpower = false,
     .service_uuid_len = sizeof(improv_adv_svc_uuid128),
-    .p_service_uuid = improv_adv_svc_uuid128,
+    .p_service_uuid = (uint8_t *)improv_adv_svc_uuid128,
     .service_data_len = sizeof(improv_svc_data),
     .p_service_data = improv_svc_data,
     .flag = (ESP_BLE_ADV_FLAG_GEN_DISC | ESP_BLE_ADV_FLAG_BREDR_NOT_SPT),
 };
 
-static esp_ble_adv_data_t scan_rsp_data = {
+static const esp_ble_adv_data_t scan_rsp_data = {
     .set_scan_rsp = true,
     .include_name = true,
     .include_txpower = false,
     .flag = 0,
 };
 
-static esp_ble_adv_params_t adv_params = {
+static const esp_ble_adv_params_t adv_params = {
     .adv_int_min = 0x20,
     .adv_int_max = 0x40,
     .adv_type = ADV_TYPE_IND,
@@ -86,11 +94,14 @@ static void gap_event_handler(esp_gap_ble_cb_event_t event, esp_ble_gap_cb_param
 {
     switch (event) {
         case ESP_GAP_BLE_ADV_DATA_SET_COMPLETE_EVT:
-            esp_ble_gap_config_adv_data(&scan_rsp_data);
+            esp_ble_gap_config_adv_data((esp_ble_adv_data_t *)&scan_rsp_data);
             break;
 
         case ESP_GAP_BLE_SCAN_RSP_DATA_SET_COMPLETE_EVT:
-            esp_ble_gap_start_advertising(&adv_params);
+            // The chain is asynchronous: a stop that landed while it ran wins.
+            if (s_advertising_desired) {
+                esp_ble_gap_start_advertising((esp_ble_adv_params_t *)&adv_params);
+            }
             break;
 
         case ESP_GAP_BLE_ADV_START_COMPLETE_EVT:
@@ -129,7 +140,7 @@ static void gatts_dispatch_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gat
     } else if (event == ESP_GATTS_DISCONNECT_EVT) {
         s_connected = false;
         if (s_advertising_desired) {
-            esp_ble_gap_start_advertising(&adv_params);
+            esp_ble_gap_start_advertising((esp_ble_adv_params_t *)&adv_params);
         }
     }
 
@@ -158,9 +169,10 @@ esp_err_t wifi_cfg_ble_backend_init(const char *device_name)
         s_ble_stack_owned = false;
         ESP_LOGI(TAG, "Bluedroid stack already running, registering service only");
     } else {
-        s_ble_stack_owned = true;
-
-        ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT));
+        // Fails only once the controller has left IDLE (memory already
+        // released is ESP_OK), and then esp_bt_controller_init() would fail
+        // the same way: report either as a controller init failure.
+        esp_err_t ret = esp_bt_controller_mem_release(ESP_BT_MODE_CLASSIC_BT);
 
         esp_bt_controller_config_t bt_cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
 #if CONFIG_IDF_TARGET_ESP32
@@ -169,11 +181,14 @@ esp_err_t wifi_cfg_ble_backend_init(const char *device_name)
         // controller in the same BLE mode passed to enable() below.
         bt_cfg.mode = ESP_BT_MODE_BLE;
 #endif
-        esp_err_t ret = esp_bt_controller_init(&bt_cfg);
+        if (ret == ESP_OK) ret = esp_bt_controller_init(&bt_cfg);
         if (ret != ESP_OK) {
             ESP_LOGE(TAG, "BT controller init failed: %s", esp_err_to_name(ret));
             return ret;
         }
+        // Owned only from here: a controller that was already past IDLE is
+        // the app's, and deinit must not tear it down.
+        s_ble_stack_owned = true;
 
         ret = esp_bt_controller_enable(ESP_BT_MODE_BLE);
         if (ret != ESP_OK) {
@@ -223,7 +238,7 @@ esp_err_t wifi_cfg_ble_backend_start(void)
     // Refresh adv state byte before re-arming
     improv_svc_data[2] = wifi_cfg_improv_get_state();
     improv_svc_data[3] = wifi_cfg_improv_get_capabilities();
-    esp_ble_gap_config_adv_data(&adv_data);
+    esp_ble_gap_config_adv_data((esp_ble_adv_data_t *)&adv_data);
     return ESP_OK;
 }
 

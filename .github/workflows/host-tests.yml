@@ -1,0 +1,34 @@
+name: Host Tests
+
+# Tests that build and run on the host: no Arduino core, no target toolchain.
+# The two Arduino checks used to run in every cell of the Build Arduino
+# matrix, and the C tests ran in no workflow at all.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    # The JSON writer test compares against the cJSON in an ESP-IDF tree
+    # ($IDF_PATH/components/json/cJSON); the IDF image carries one, a host C
+    # compiler and Python.
+    container:
+      image: espressif/idf:v5.4.5
+    steps:
+      - uses: actions/checkout@v7
+      - name: JSON writer differential test
+        run: bash test/json_writer/run.sh
+      - name: URI path-segment decoder
+        run: bash test/uri_decode/run.sh
+      - name: Improv redirect URL builder
+        run: bash test/redirect_url/run.sh
+      - name: Captive DNS answer builder
+        run: bash test/dns_answer/run.sh
+      - name: Arduino resource ownership
+        run: python3 test/arduino/run.py
+      - name: Verify generated web assets
+        run: python3 tools/generate_arduino_assets.py --check

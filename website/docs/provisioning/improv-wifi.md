@@ -270,7 +270,10 @@ In ESP-IDF, Improv BLE requires `CONFIG_BT_ENABLED=y` and a NimBLE or Bluedroid 
 stack. The BLE stack is initialised automatically when Improv BLE is
 enabled — the library does not need any other Kconfig opt-in. See the
 [with_improv example](https://github.com/WiFiConfig/esp_wifi_config/tree/main/examples/with_improv)
-for a complete sdkconfig.
+for a complete sdkconfig. Improv needs neither the host's GATT client nor its
+pairing support; [Reducing Footprint](../guides/reducing-footprint#ble-host-peripheral-only)
+lists the options that leave them out (23 KB with NimBLE, 117 KB with
+Bluedroid on the ESP32).
 
 If you need the official ESP-IDF provisioning protocol instead of
 Improv (e.g. for use with the Espressif "ESP BLE Provisioning" mobile

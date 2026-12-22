@@ -38,6 +38,7 @@ wifi_cfg_config_t wifi_cfg_default_config();
 int wifi_cfg_init(const wifi_cfg_config_t *);
 int wifi_cfg_deinit(bool);
 int wifi_cfg_get_status(wifi_status_t *);
+bool wifi_cfg_is_connected();
 int esp_event_loop_create_default();
 int esp_event_handler_register(const char *, int, esp_event_handler_t, void *);
 int esp_event_handler_unregister(const char *, int, esp_event_handler_t);
@@ -89,6 +90,8 @@ wifi_cfg_config_t wifi_cfg_default_config() { return {}; }
 int wifi_cfg_init(const wifi_cfg_config_t *) { return 0; }
 int wifi_cfg_deinit(bool) { return 0; }
 int wifi_cfg_get_status(wifi_status_t *) { return 0; }
+static bool fake_connected=false;
+bool wifi_cfg_is_connected() { return fake_connected; }
 int esp_event_loop_create_default() { return 0; }
 int esp_event_handler_register(const char *, int, esp_event_handler_t, void *) { return 0; }
 int esp_event_handler_unregister(const char *, int, esp_event_handler_t) { return 0; }
@@ -136,6 +139,10 @@ int main() {
     wifi_cfg_arduino_serial_write(&byte,1);
     assert(stream.written=="B" && other.written.empty());
     wifi_cfg_platform_release(false);
+    // connected() is wifi_cfg_is_connected(), not a full status() snapshot.
+    assert(!config.connected());
+    fake_connected=true;
+    assert(config.connected());
     puts("Arduino adapter ownership, rollback and stream checks passed");
 }
 '''

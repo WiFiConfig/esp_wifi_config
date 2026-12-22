@@ -6,9 +6,24 @@ documentation: https://wificonfig.com
 issues: https://github.com/WiFiConfig/esp_wifi_config/issues
 license: MIT
 
-# The registry excludes dist directories by default, including these checked-in
-# assets required by CMake when the embedded web UI is enabled.
+# The registry package carries what an ESP-IDF build of the component uses,
+# plus the IDF examples. The docs site sources, the BLE CLI, the host tests,
+# the frontend sources and the Arduino/PlatformIO sketches and manifests stay
+# on GitHub.
+#
+# The registry also excludes dist directories by default, including these
+# checked-in assets required by CMake when the embedded web UI is enabled.
+# `include` is applied after `exclude`, so it brings them back from under the
+# excluded frontend/ as well.
 files:
+  exclude:
+    - "website/**/*"
+    - "tools/**/*"
+    - "test/**/*"
+    - "frontend/**/*"
+    - "examples/arduino/**/*"
+    - "library.json"
+    - "library.properties"
   include:
     - "frontend/dist/index.html"
     - "frontend/dist/assets/app.js.gz"

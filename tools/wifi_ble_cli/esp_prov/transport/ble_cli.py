@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2018-2023 Espressif Systems (Shanghai) CO LTD
 # SPDX-License-Identifier: Apache-2.0
+# Modified for esp_wifi_config; see ../VENDORED.md.
 #
 
 import platform

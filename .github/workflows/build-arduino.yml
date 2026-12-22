@@ -1,7 +1,7 @@
 name: Build Arduino
 on:
   push:
-    branches: [main, feature/arduino-support]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -27,10 +27,6 @@ jobs:
         run: |
           arduino-cli core update-index --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
           arduino-cli core install esp32:esp32@3.3.11 --additional-urls https://espressif.github.io/arduino-esp32/package_esp32_index.json
-      - name: Test Arduino resource ownership
-        run: python3 test/arduino/run.py
-      - name: Verify generated web assets
-        run: python3 tools/generate_arduino_assets.py --check
       - name: Build sketch
         run: >-
           arduino-cli compile

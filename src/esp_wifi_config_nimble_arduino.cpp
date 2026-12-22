@@ -11,6 +11,7 @@
 #endif
 #include "esp_wifi_config_nimble_arduino.h"
 #include "esp_wifi_config_ble_int.h"
+#include "esp_wifi_config_log.h"
 #include "esp_log.h"
 #include "esp_bt.h"
 #include <atomic>

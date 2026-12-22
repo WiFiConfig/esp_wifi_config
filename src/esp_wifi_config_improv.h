@@ -236,21 +236,6 @@ void wifi_cfg_improv_set_state(improv_state_t state);
  */
 void wifi_cfg_improv_set_error(improv_error_t error);
 
-/**
- * @brief State-change callback type.
- *
- * Transports register this to be notified when Improv state or error changes
- * so they can push notifications (BLE notify / Serial state packet).
- */
-typedef void (*improv_state_change_cb_t)(improv_state_t state, improv_error_t error);
-
-/**
- * @brief Register a state-change observer.
- *
- * Multiple observers can be registered (one per transport). Max 2.
- */
-void wifi_cfg_improv_register_state_cb(improv_state_change_cb_t cb);
-
 // =============================================================================
 // Improv Init / Deinit (called from esp_wifi_config.c)
 // =============================================================================
@@ -294,11 +279,20 @@ esp_err_t wifi_cfg_improv_stop(void);
 // Transport Init/Deinit (implemented in improv_serial.c / improv_ble.c)
 // =============================================================================
 
+/*
+ * *_on_state() is called by the protocol core whenever the Improv state or
+ * error changes, so the transport can push it to its client (Serial: Current
+ * State packet, then Error State if set; BLE: notifications). The core calls
+ * every transport built in, initialised or not, so each must drop the update
+ * while it has nothing to send it on.
+ */
+
 #ifdef CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL
 esp_err_t wifi_cfg_improv_serial_init(void);
 esp_err_t wifi_cfg_improv_serial_deinit(void);
 esp_err_t wifi_cfg_improv_serial_start(void);
 esp_err_t wifi_cfg_improv_serial_stop(void);
+void wifi_cfg_improv_serial_on_state(improv_state_t state, improv_error_t error);
 #endif
 
 #ifdef CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE
@@ -306,6 +300,7 @@ esp_err_t wifi_cfg_improv_ble_init(void);
 esp_err_t wifi_cfg_improv_ble_deinit(void);
 esp_err_t wifi_cfg_improv_ble_start(void);
 esp_err_t wifi_cfg_improv_ble_stop(void);
+void wifi_cfg_improv_ble_on_state(improv_state_t state, improv_error_t error);
 #endif
 
 #ifdef __cplusplus

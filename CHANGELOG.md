@@ -5,6 +5,262 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/), and this project adheres to [Semantic Versioning](https://semver.org/).
 
 
+## [Unreleased]
+
+### Security
+
+- Captive DNS: a crafted query from any client on the SoftAP (open by
+  default) could make the responder write past the end of its reply buffer
+  on the DNS task's stack, read past its receive buffer, and send back stale
+  bytes from earlier replies to other clients. Queries are now parsed with
+  every label bounded to the packet, and compressed or malformed names are
+  dropped.
+- Captive DNS: the responder no longer answers DNS responses, non-standard
+  opcodes, or queries with other than one question. Answering responses let
+  a single packet spoofed from the access point's own port 53 make it answer
+  its own replies in an endless loop until the portal stopped.
+- Fallback portal page (served at `/` when `CONFIG_WIFI_CFG_ENABLE_WEBUI=n`,
+  the ESP-IDF default): scan-result SSIDs, and the status and connect messages, were
+  inserted with `innerHTML`. A nearby access point broadcasting an SSID such
+  as `<img src=x onerror=…>` could therefore run script on the portal's
+  origin, which with HTTP auth off (the default) can call the REST API: save
+  networks, connect, factory reset. All such text is now set with
+  `textContent`. Selecting a network whose SSID contains quotes now also
+  fills the SSID field correctly.
+- Improv BLE: RPCs written while provisioning is stopped are no longer
+  executed. In service-only mode the Improv service stays reachable outside a
+  provisioning session, and a client could send Wi-Fi settings, which Improv
+  does not authenticate, at any time. On Bluedroid, a stop that raced the
+  advertising setup could also leave Improv advertising after provisioning
+  stopped; the advertising chain now checks that it is still wanted.
+
+### Added
+
+- `CONFIG_WIFI_CFG_LOG_LEVEL_<LEVEL>` (menuconfig: WiFi Config → Library log
+  verbosity) sets the compile-time log level of this library's own sources
+  only. The application, including files that include `esp_wifi_config.h`,
+  and every other component keep the project's level. Warning saves about
+  1.7–2.7 KB of flash, Error about 3.7–6 KB and No output about 5.3–8.6 KB
+  on the benchmark images; No output also hides the configuration errors
+  `wifi_cfg_init()` reports. Debug compiles in the library's debug lines and
+  nobody else's; they still need the runtime level raised. On Arduino and
+  PlatformIO, pass `-DCONFIG_WIFI_CFG_LOG_LEVEL=0..4` as a build flag. The
+  default (same as the project) changes nothing.
+
+### Changed
+
+- Smaller builds across the board. On the benchmark images (-Os) the
+  application binary is 4.7–9.0 KB smaller than with 0.5.0, IRAM use is
+  1.3 KB lower and static RAM 0.3–1.4 KB lower, before any of the opt-in
+  options below, and the library context takes about 1.8 KB less heap. The
+  entries below give each change's share. Savings at the ESP-IDF default
+  -Og can be smaller.
+- The undocumented HTTP Basic-auth override read from NVS (keys `auth_user`
+  / `auth_pass` in the `wifi_cfg` namespace) is deprecated and will be
+  removed in 0.6.0. It still fills in whichever of `cfg.http.auth_username`
+  / `auth_password` is left NULL, and with `enable_auth` on,
+  `wifi_cfg_init()` now logs a warning when the keys change the credentials.
+  The library never wrote these keys. See `MIGRATION.md`.
+- `WIFI_PROV_ALWAYS` and `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` are
+  deprecated and will be removed in 0.6.0: naming either now draws a
+  `-Wdeprecated-declarations` warning. Neither has done anything since 0.1.0.
+  `wifi_cfg_init()` now replaces them once, with `WIFI_PROV_MANUAL` and with
+  `max_reconnect_attempts = 0`, and logs one short warning instead of
+  repeating it at boot and on every reconnect exhaustion. As a result,
+  `wifi_cfg_stop_http()` no longer refuses under the never-active "reconnect
+  constraint", HTTPD auto-teardown now applies to `WIFI_PROV_ALWAYS` as it
+  does to `WIFI_PROV_MANUAL`, and the BLE `esp-wifi-config-network-policy`
+  endpoint reports `manual` and `max_reconnect_attempts: 0` for such configs.
+  About 0.5–0.6 KB less flash in every image. See `MIGRATION.md`.
+- The library no longer uses FreeRTOS software timers. The
+  `provisioning_teardown_delay_ms` teardown is now a deadline in the manager
+  task, and the BLE-provisioning reboot backstop is an `esp_timer` that hands
+  the restart to the default event loop (handlers registered there for
+  `ESP_EVENT_ANY_BASE` see one private event just before that reboot). In
+  ESP-IDF builds where nothing else uses FreeRTOS timers, FreeRTOS
+  `timers.c` and the "Tmr Svc" task are no longer linked: about 1.3 KB less
+  IRAM, 1.5–1.7 KB less flash, about 320 B less static RAM, and an estimated
+  2.4 KB more free heap at boot. With `CONFIG_FREERTOS_USE_TRACE_FACILITY=y`
+  the event-group code links the timer task anyway, and Arduino builds with
+  that option on; there the saving is about 0.2 KB of flash.
+- The library context takes 1,144 bytes of heap instead of 2,936 with
+  default settings (1,048 with the SoftAP portal compiled out). The
+  custom-variable table (160 bytes × `CONFIG_WIFI_CFG_MAX_VARS`) stays
+  allocated only while variables are stored: `wifi_cfg_init()` frees it when
+  none are loaded, and `wifi_cfg_set_var()` allocates it on first use, so
+  both can now also return `ESP_ERR_NO_MEM` for it. The live SoftAP config no
+  longer keeps a second copy, and four unused fields are gone.
+  `wifi_cfg_scan()` allocates driver records only for the results it returns
+  (at most `CONFIG_WIFI_CFG_MAX_SCAN_RESULTS` × 92 bytes), not one per access
+  point in range.
+- The HTTP API no longer keeps its route paths in an 896-byte static table;
+  they are built on the stack when routes are registered and unregistered
+  (esp_http_server keeps its own copy). Builds with the SoftAP portal have
+  896 B less static RAM and 0.2–0.5 KB less flash, the flash mostly from
+  checking API access in one place for every route and a packed
+  content-type table.
+- The context lock helpers, the saved-network and variable lookups and their
+  write paths, and the init-failure logs (printed text unchanged) are each
+  defined once. The SoftAP IP config is parsed with `ip4addr_aton()`, so
+  lwIP's IPv6 address parser is no longer linked, and the BLE provisioning
+  version endpoint takes the chip name from `CONFIG_IDF_TARGET`. About
+  1.2–1.5 KB less flash in builds with the portal and 0.4 KB without; less at
+  -Og, or in applications that already link `inet_pton`.
+- `wifi_cfg_init()` returns the error instead of aborting the application
+  when erasing a truncated NVS partition fails. In the Bluedroid BLE backend,
+  a failed Classic-BT memory release is reported as a BT controller init
+  failure instead of aborting.
+- Arduino: `ESPWiFiConfig::connected()` now returns `wifi_cfg_is_connected()`.
+  It no longer builds a full status snapshot on each call, and it reports
+  connected as soon as the IP is up, consistent with
+  `wifi_cfg_wait_connected()`.
+- The built-in fallback portal page is now stored gzip-compressed and sent
+  with `Content-Encoding: gzip`, saving about 1.7 KB of flash in every
+  SoftAP build without the Web UI. Its source moves to
+  `src/esp_wifi_config_fallback_page.html`; `tools/generate_arduino_assets.py`
+  turns it into the checked-in `src/esp_wifi_config_fallback_page.h`, and
+  `--check` verifies the header is current. The page is sent gzipped
+  whatever the request's `Accept-Encoding`; see `MIGRATION.md`.
+- The captive DNS responder builds its answer in place in one 287-byte
+  buffer, where it used two 512-byte buffers plus a 64-byte name copy. Its
+  stack frame drops from about 1.1 KB to under 400 bytes, and flash by about
+  0.1 KB. The DNS task now has its own fixed 4 KB stack:
+  `CONFIG_WIFI_CFG_TASK_STACK_SIZE` sizes only the manager task. See
+  `MIGRATION.md`. The debug-level "DNS query" log shows the full name, with
+  any non-printable byte shown as '?'.
+- Improv: RPC results are packed in place rather than copied through a
+  257-byte staging buffer, the device-info chip name is fixed at build time,
+  and the protocol core calls the built-in transports directly instead of
+  keeping a callback registry (the internal
+  `wifi_cfg_improv_register_state_cb()` is gone). Improv images are
+  0.4–0.5 KB smaller in flash, and peak stack while sending a result is up to
+  about 400 bytes lower. Nothing changes on the wire. The Improv Serial
+  "released" log line no longer names the port.
+- Improv BLE: the RPC command task now runs only while provisioning is
+  active, returning about 4.4 KB of heap on a device that is not
+  provisioning. Stop and deinit now wait for an in-flight RPC to finish
+  instead of deleting the task mid-command; that includes a Wi-Fi scan and
+  the application's `on_identify` callback. The NimBLE GATT table and the
+  Bluedroid advertising structs now live in flash (192 B and 144 B less
+  DRAM), and the NimBLE GAP handler no longer handles the pairing, bond and
+  passkey events the Improv service never uses (about 0.8 KB less flash).
+  Bluedroid Improv images grow by about 0.1 KB for the per-session task.
+  On NimBLE, the notification error lines read "Notification …" instead of
+  "RPC result …", and they now cover the state and error notifications,
+  which used to fail silently, so a notification that loses a race with a
+  disconnect can log an error. See `MIGRATION.md`.
+- On ESP-IDF builds at the default log level (`CONFIG_LOG_MAXIMUM_LEVEL` =
+  INFO), 41 internal INFO log lines are now DEBUG, saving about 0.9–2.0 KB of
+  flash. Arduino and PlatformIO builds are unaffected: their precompiled log
+  level is already ERROR. The lines cover manager task start/stop, HTTP
+  handler (un)registration, NVS load/save, Wi-Fi and IP event lines that
+  ESP-IDF already prints ("STA connected to", "Got IP", "Station connected
+  to AP"), Improv RPC and state tracing, NimBLE MTU, the provisioning
+  teardown firing, and prov-mgr init/deinit. Milestones stay at INFO: init,
+  provisioning start/stop and the scheduled teardown, Starting/Stopping AP,
+  Connecting to / Connected to / Already connected to, network changes,
+  auto-reconnect, NimBLE client connect/disconnect, and credentials
+  received. See `MIGRATION.md` to get the demoted lines back.
+- The warning for an event that could not be posted now logs the numeric
+  `wifi_cfg_event_t` id instead of its name, so `wifi_cfg_event_name()` and
+  its name table are no longer linked unless the application calls it (about
+  300 B of flash). The `wifi_cfg_init()` messages for a zero retry interval
+  and for `max_retry_per_network == 0` are shorter (about 240 B).
+- `CONFIG_WIFI_CFG_ENABLE_SOFTAP` now depends on ESP-IDF's
+  `CONFIG_ESP_WIFI_SOFTAP_SUPPORT`. Turning SoftAP support off now turns the
+  portal off, where the build used to fail to link.
+- The `with_improv` and `with_ble` examples turn off BLE host features the
+  library never uses: the GATT client and central/observer roles, and for
+  Improv the security manager. This saves about 132–138 KB of flash for
+  `with_improv` with Bluedroid on ESP32/ESP32-S3, and 9–15 KB for `with_ble`.
+  `with_improv` also turns off BLE 5.0 features, which ESP-IDF does not
+  support alongside the BLE 4.2 legacy advertising Improv uses; that saves
+  another 47 KB on the ESP32-S3.
+- The ESP Component Registry package now ships only what an ESP-IDF build
+  and the IDF examples use. It no longer includes the docs site sources,
+  `tools/` (BLE CLI, test server, asset generator), the host tests, the
+  frontend sources, the Arduino sketches, or `library.json` /
+  `library.properties`; those remain on GitHub. The package drops from
+  651 KB to 266 KB (261 to 111 files). The release workflow now checks that
+  every source, header and IDF example file is in the package unchanged.
+- Examples: removed the redundant `EXTRA_COMPONENT_DIRS` (each example
+  already declares the component in `main/idf_component.yml`) and the stale
+  `idf >=5.0.0` constraints. The README and docs example lists now include
+  `with_webui_app_assets` and `with_shared_httpd`.
+- CI: the host tests (JSON writer, URI decoder, redirect URL, captive DNS
+  answer, Arduino ownership, asset check) run once in a new Host Tests
+  workflow, instead of the two Arduino checks running in every Build Arduino
+  cell. The C host tests were not run by any workflow before.
+- CI: Build Examples also builds `with_ble`, `with_cli`, `with_improv` and
+  `with_webui` for the ESP32-C6 with `CONFIG_COMPILER_OPTIMIZATION_PERF`
+  (-O2).
+
+### Fixed
+
+- A `provisioning_teardown_delay_ms` shorter than one FreeRTOS tick (1–9 ms
+  at the default 100 Hz) no longer trips a FreeRTOS assert in the timer
+  task. A pending provisioning teardown can no longer be lost when the
+  manager queue is full, and a teardown that came due just as
+  `wifi_cfg_start_provisioning()` was called no longer stops the session the
+  application had just asked for.
+- Bluedroid BLE backend: `wifi_cfg_deinit()` no longer disables and
+  deinitialises a BT controller that the application initialised.
+- `POST /networks` and BLE provisioning add or update a network in one
+  locked step, and `wifi_cfg_connect()` no longer reads the saved network
+  after releasing the lock.
+- `WIFI_CFG_EVENT_VAR_CHANGED` for an updated variable carried uninitialised
+  stack bytes, so a 31-character key or a value of 127+ characters arrived
+  unterminated.
+- A disconnect from a connected 32-character SSID now clears the connected
+  bit in the event handler as well as in the manager task.
+- Web UI: `.json` files from the filesystem source, or from an asset provider
+  that leaves `content_type` NULL, are now served as `application/json`.
+  They used to be served as `application/javascript`.
+- `wifi_cfg_deinit()` no longer asks esp_http_server to remove API routes the
+  library had not registered, or had already removed. Before, each of the 18
+  routes logged a "handler not found" warning, and an application handler on
+  the same path could be removed.
+- Captive DNS replies to EDNS0 queries were malformed (ARCOUNT=1 with the OPT
+  record overwritten by the answer). Replies now carry NSCOUNT=ARCOUNT=0.
+- Improv BLE on NimBLE now builds with `CONFIG_BT_NIMBLE_SECURITY_ENABLE=n`.
+  It used to fail with `-Werror=unused-value`.
+- The library now builds with `CONFIG_COMPILER_OPTIMIZATION_PERF` (-O2).
+  GCC raised `-Wstringop-truncation` on its bounded `strncpy()` calls, which
+  truncate on purpose, and ESP-IDF's `-Werror` stopped the build on most
+  targets. The component now turns that warning off for its own sources.
+- Improv BLE on Bluedroid without `CONFIG_BT_BLE_42_FEATURES_SUPPORTED` now
+  stops with a compile error that names the option, instead of failing to
+  link (undefined `esp_ble_gap_start_advertising`). Its advertising uses the
+  legacy (BLE 4.2) GAP API, which ESP-IDF builds by default only for the
+  ESP32; the Kconfig help now says to set it.
+- `wifi_cfg_init()` now logs which
+  `CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_n` to enable when the
+  selected Network Provisioning security version is compiled out. It used to
+  return `ESP_ERR_NOT_SUPPORTED` silently.
+- A failed Bluedroid Improv GATT attribute table now logs an error instead
+  of nothing.
+- README links into the docs now point at wificonfig.com, so they work on
+  the registry and PlatformIO pages.
+- `tools/wifi_ble_cli`: added the Apache-2.0 license text and a list of
+  local changes for the vendored, modified `esp_prov` copy.
+
+### Documentation
+
+- New "Reducing Footprint" guide covering the ESP-IDF options that shrink
+  BLE and no-portal builds: the BLE host peripheral-only profile (up to
+  117 KB with Bluedroid on the ESP32), one protocomm security version (about
+  8.5 KB), and `CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n` for no-portal builds
+  (about 46 KB).
+- The `wifi_cfg_config_t` doxygen for `max_retry_per_network`,
+  `retry_interval_ms` and `retry_max_interval_ms` no longer claims that 0
+  selects the default.
+- HTTP server sharing guide: the auto-teardown table said a library-owned
+  server stays up in `WIFI_PROV_MANUAL`. The library has always stopped it
+  there, as it does for `WIFI_PROV_WHEN_UNPROVISIONED`.
+- Docs site: no longer advertises a nonexistent social-card image
+  (og:image / twitter:image returned 404), and the unused Docusaurus template
+  assets are removed.
+
 ## [0.5.0] — 2026-12-20 - Manual provisioning, ESP32-C5, Improv Serial over USB
 
 ### Added

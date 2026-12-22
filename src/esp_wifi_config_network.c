@@ -116,7 +116,6 @@ void wifi_cfg_start_connect_sequence(void)
         ESP_LOGI(TAG, "Trying network: %s (priority: %d)", net->ssid, net->priority);
 
         g_wifi_cfg->state = WIFI_STATE_CONNECTING;
-        g_wifi_cfg->current_network_idx = i;
         wifi_cfg_event_post(WIFI_CFG_EVENT_CONNECTING, net->ssid, strlen(net->ssid) + 1);
 
         wifi_config_t wifi_cfg;
@@ -154,7 +153,7 @@ void wifi_cfg_start_connect_sequence(void)
 
             if (retry < g_wifi_cfg->config.max_retry_per_network - 1) {
                 uint32_t delay = wifi_cfg_calc_backoff_delay(retry);
-                ESP_LOGI(TAG, "Backoff delay: %lu ms", (unsigned long)delay);
+                ESP_LOGD(TAG, "Backoff delay: %lu ms", (unsigned long)delay);
                 if (xEventGroupWaitBits(g_wifi_cfg->event_group, WIFI_STOPPING_BIT,
                                         pdFALSE, pdFALSE, pdMS_TO_TICKS(delay)) & WIFI_STOPPING_BIT) return;
             }
@@ -178,57 +177,53 @@ void wifi_cfg_start_connect_sequence(void)
 // Network Management
 // =============================================================================
 
-esp_err_t wifi_cfg_add_network(const wifi_network_t *network)
+// Index of the saved network named `ssid`, or -1. Caller holds the lock.
+static int find_network(const char *ssid)
+{
+    for (size_t i = 0; i < g_wifi_cfg->network_count; i++) {
+        if (strcmp(g_wifi_cfg->networks[i].ssid, ssid) == 0) return (int)i;
+    }
+    return -1;
+}
+
+esp_err_t wifi_cfg_store_network(const wifi_network_t *network, wifi_cfg_store_mode_t mode)
 {
     if (!g_wifi_cfg || !network) return ESP_ERR_INVALID_ARG;
-    
+
+    esp_err_t ret = ESP_OK;
     wifi_cfg_lock();
-    
-    // Check if exists
-    for (size_t i = 0; i < g_wifi_cfg->network_count; i++) {
-        if (strcmp(g_wifi_cfg->networks[i].ssid, network->ssid) == 0) {
-            wifi_cfg_unlock();
-            return ESP_ERR_INVALID_STATE;
-        }
+
+    int i = find_network(network->ssid);
+    bool added = i < 0;
+    if (!added && mode == WIFI_CFG_STORE_ADD) {
+        ret = ESP_ERR_INVALID_STATE;
+    } else if (added && mode == WIFI_CFG_STORE_UPDATE) {
+        ret = ESP_ERR_NOT_FOUND;
+    } else if (added && g_wifi_cfg->network_count >= WIFI_CFG_MAX_NETWORKS) {
+        ret = ESP_ERR_NO_MEM;
+    } else {
+        if (added) i = g_wifi_cfg->network_count++;
+        g_wifi_cfg->networks[i] = *network;
+        wifi_cfg_nvs_save_networks(g_wifi_cfg->networks, g_wifi_cfg->network_count);
     }
-    
-    // Check capacity
-    if (g_wifi_cfg->network_count >= WIFI_CFG_MAX_NETWORKS) {
-        wifi_cfg_unlock();
-        return ESP_ERR_NO_MEM;
-    }
-    
-    // Add network
-    memcpy(&g_wifi_cfg->networks[g_wifi_cfg->network_count], network, sizeof(wifi_network_t));
-    g_wifi_cfg->network_count++;
-    
-    wifi_cfg_nvs_save_networks(g_wifi_cfg->networks, g_wifi_cfg->network_count);
+
     wifi_cfg_unlock();
-    
-    wifi_cfg_event_post(WIFI_CFG_EVENT_NETWORK_ADDED, network, sizeof(wifi_network_t));
-    ESP_LOGI(TAG, "Network added: %s", network->ssid);
+    if (ret != ESP_OK) return ret;
+
+    wifi_cfg_event_post(added ? WIFI_CFG_EVENT_NETWORK_ADDED : WIFI_CFG_EVENT_NETWORK_UPDATED,
+                        network, sizeof(wifi_network_t));
+    ESP_LOGI(TAG, "Network %s: %s", added ? "added" : "updated", network->ssid);
     return ESP_OK;
+}
+
+esp_err_t wifi_cfg_add_network(const wifi_network_t *network)
+{
+    return wifi_cfg_store_network(network, WIFI_CFG_STORE_ADD);
 }
 
 esp_err_t wifi_cfg_update_network(const wifi_network_t *network)
 {
-    if (!g_wifi_cfg || !network) return ESP_ERR_INVALID_ARG;
-    
-    wifi_cfg_lock();
-    
-    for (size_t i = 0; i < g_wifi_cfg->network_count; i++) {
-        if (strcmp(g_wifi_cfg->networks[i].ssid, network->ssid) == 0) {
-            memcpy(&g_wifi_cfg->networks[i], network, sizeof(wifi_network_t));
-            wifi_cfg_nvs_save_networks(g_wifi_cfg->networks, g_wifi_cfg->network_count);
-            wifi_cfg_unlock();
-            wifi_cfg_event_post(WIFI_CFG_EVENT_NETWORK_UPDATED, network, sizeof(wifi_network_t));
-            ESP_LOGI(TAG, "Network updated: %s", network->ssid);
-            return ESP_OK;
-        }
-    }
-    
-    wifi_cfg_unlock();
-    return ESP_ERR_NOT_FOUND;
+    return wifi_cfg_store_network(network, WIFI_CFG_STORE_UPDATE);
 }
 
 esp_err_t wifi_cfg_remove_network(const char *ssid)
@@ -237,22 +232,20 @@ esp_err_t wifi_cfg_remove_network(const char *ssid)
     
     wifi_cfg_lock();
     
-    for (size_t i = 0; i < g_wifi_cfg->network_count; i++) {
-        if (strcmp(g_wifi_cfg->networks[i].ssid, ssid) == 0) {
-            for (size_t j = i; j < g_wifi_cfg->network_count - 1; j++) {
-                g_wifi_cfg->networks[j] = g_wifi_cfg->networks[j + 1];
-            }
-            g_wifi_cfg->network_count--;
-            wifi_cfg_nvs_save_networks(g_wifi_cfg->networks, g_wifi_cfg->network_count);
-            wifi_cfg_unlock();
-            wifi_cfg_event_post(WIFI_CFG_EVENT_NETWORK_REMOVED, ssid, strlen(ssid) + 1);
-            ESP_LOGI(TAG, "Network removed: %s", ssid);
-            return ESP_OK;
-        }
+    int i = find_network(ssid);
+    if (i < 0) {
+        wifi_cfg_unlock();
+        return ESP_ERR_NOT_FOUND;
     }
-    
+    g_wifi_cfg->network_count--;
+    memmove(&g_wifi_cfg->networks[i], &g_wifi_cfg->networks[i + 1],
+            (g_wifi_cfg->network_count - i) * sizeof(wifi_network_t));
+    wifi_cfg_nvs_save_networks(g_wifi_cfg->networks, g_wifi_cfg->network_count);
     wifi_cfg_unlock();
-    return ESP_ERR_NOT_FOUND;
+
+    wifi_cfg_event_post(WIFI_CFG_EVENT_NETWORK_REMOVED, ssid, strlen(ssid) + 1);
+    ESP_LOGI(TAG, "Network removed: %s", ssid);
+    return ESP_OK;
 }
 
 esp_err_t wifi_cfg_get_network(const char *ssid, wifi_network_t *network)
@@ -260,17 +253,11 @@ esp_err_t wifi_cfg_get_network(const char *ssid, wifi_network_t *network)
     if (!g_wifi_cfg || !ssid || !network) return ESP_ERR_INVALID_ARG;
     
     wifi_cfg_lock();
-    
-    for (size_t i = 0; i < g_wifi_cfg->network_count; i++) {
-        if (strcmp(g_wifi_cfg->networks[i].ssid, ssid) == 0) {
-            memcpy(network, &g_wifi_cfg->networks[i], sizeof(wifi_network_t));
-            wifi_cfg_unlock();
-            return ESP_OK;
-        }
-    }
-    
+    int i = find_network(ssid);
+    if (i >= 0) *network = g_wifi_cfg->networks[i];
     wifi_cfg_unlock();
-    return ESP_ERR_NOT_FOUND;
+
+    return i >= 0 ? ESP_OK : ESP_ERR_NOT_FOUND;
 }
 
 esp_err_t wifi_cfg_list_networks(wifi_network_t *networks, size_t max_count, size_t *count)
@@ -319,26 +306,20 @@ esp_err_t wifi_cfg_connect(const char *ssid)
         }
     }
     
-    // Find network
-    wifi_network_t *net = NULL;
+    // Find the network and build its STA config while still holding the
+    // lock: a concurrent remove shifts networks[] under any saved pointer.
+    wifi_config_t wifi_cfg;
     wifi_cfg_lock();
-    for (size_t i = 0; i < g_wifi_cfg->network_count; i++) {
-        if (strcmp(g_wifi_cfg->networks[i].ssid, ssid) == 0) {
-            net = &g_wifi_cfg->networks[i];
-            break;
-        }
-    }
+    int i = find_network(ssid);
+    if (i >= 0) fill_sta_config(&wifi_cfg, &g_wifi_cfg->networks[i]);
     wifi_cfg_unlock();
     
-    if (!net) return ESP_ERR_NOT_FOUND;
+    if (i < 0) return ESP_ERR_NOT_FOUND;
     
     ESP_LOGI(TAG, "Connecting to %s", ssid);
     
     g_wifi_cfg->state = WIFI_STATE_CONNECTING;
     wifi_cfg_event_post(WIFI_CFG_EVENT_CONNECTING, ssid, strlen(ssid) + 1);
-    
-    wifi_config_t wifi_cfg;
-    fill_sta_config(&wifi_cfg, net);
     
     esp_wifi_set_config(WIFI_IF_STA, &wifi_cfg);
     return esp_wifi_connect();
@@ -360,7 +341,7 @@ esp_err_t wifi_cfg_scan(wifi_scan_result_t *results, size_t max_count, size_t *c
 {
     if (!g_wifi_cfg || !results || !count) return ESP_ERR_INVALID_ARG;
 
-    ESP_LOGI(TAG, "Starting scan");
+    ESP_LOGD(TAG, "Starting scan");
 
 #if WIFI_CFG_C5_BLE_SCAN_WORKAROUND
     /*
@@ -435,7 +416,14 @@ esp_err_t wifi_cfg_scan(wifi_scan_result_t *results, size_t max_count, size_t *c
     
     uint16_t ap_count = 0;
     esp_wifi_scan_get_ap_num(&ap_count);
-    
+
+    // Fetch only the records that are kept. They come back strongest first,
+    // and the fetch frees the driver's whole list however many it returns,
+    // so a crowded band no longer costs a 92-byte record per AP in range.
+    // max_count 0 keeps the old path: calloc(0) is NULL here, and the list
+    // would then never be fetched, so never freed.
+    if (max_count > 0 && ap_count > max_count) ap_count = (uint16_t)max_count;
+
     wifi_ap_record_t *ap_list = calloc(ap_count, sizeof(wifi_ap_record_t));
     if (!ap_list) {
 #if WIFI_CFG_C5_BLE_SCAN_WORKAROUND

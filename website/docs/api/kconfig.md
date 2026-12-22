@@ -13,8 +13,9 @@ Several options below `depend on` another option. If you set one in
 `sdkconfig.defaults` while its dependency is off, kconfig discards the
 line **without a warning** and the build succeeds having configured
 nothing — the symbol does not even appear in the generated `sdkconfig`.
-The pairs that bite are `ENABLE_IMPROV_SERIAL` (needs `ENABLE_CLI` off)
-and `ENABLE_WEBUI` (needs `ENABLE_SOFTAP` on). After changing a
+The pairs that bite are `ENABLE_IMPROV_SERIAL` (needs `ENABLE_CLI` off),
+`ENABLE_WEBUI` (needs `ENABLE_SOFTAP` on) and `ENABLE_SOFTAP` (needs
+ESP-IDF's `CONFIG_ESP_WIFI_SOFTAP_SUPPORT` on). After changing a
 fragment, confirm the symbol survived:
 
 ```bash
@@ -32,9 +33,46 @@ grep WIFI_CFG_ENABLE_IMPROV_SERIAL build/../sdkconfig
 | `CONFIG_WIFI_CFG_RETRY_INTERVAL_MS` | 5000 | Base retry interval in milliseconds |
 | `CONFIG_WIFI_CFG_MAX_SCAN_RESULTS` | 20 | Maximum scan results returned by the scan API |
 | `CONFIG_WIFI_CFG_HTTP_MAX_CONTENT_LEN` | 2048 | Maximum HTTP request body size in bytes |
-| `CONFIG_WIFI_CFG_TASK_STACK_SIZE` | 4096 | Stack size in bytes for the WiFi Config task |
+| `CONFIG_WIFI_CFG_TASK_STACK_SIZE` | 4096 | Stack size in bytes for the WiFi Config task (not the captive DNS task, which has its own fixed 4 KB stack) |
 | `CONFIG_WIFI_CFG_TASK_PRIORITY` | 5 | FreeRTOS priority for the WiFi Config and DNS tasks |
 | `CONFIG_WIFI_CFG_HTTP_MAX_URI_HANDLERS` | 32 | Max URI handlers registered with the HTTP server — API(18) + WebUI(3) + captive(8) + reserve |
+
+## Logging
+
+| Option | Default | Description |
+|---|---|---|
+| `CONFIG_WIFI_CFG_LOG_LEVEL_<LEVEL>` (choice) | Same as the project | Highest log level compiled into the library: `NONE`, `ERROR`, `WARN`, `INFO` or `DEBUG` |
+
+This sets `LOG_LOCAL_LEVEL` in the library's own source files only. Your
+application, including the files that include `esp_wifi_config.h`, and every
+other component keep the project's `CONFIG_LOG_MAXIMUM_LEVEL`. With the project
+at Info, measured on ESP32 with ESP-IDF 5.4: Warning saves about 1.7–2.7 KB of
+flash, Error about 3.7–6 KB and No output about 5.3–8.6 KB, depending on the
+features enabled.
+
+```text
+# sdkconfig.defaults
+CONFIG_WIFI_CFG_LOG_LEVEL_WARN=y
+```
+
+In `sdkconfig.defaults`, set one member of the choice to `y` as above. Kconfig
+derives the numeric `CONFIG_WIFI_CFG_LOG_LEVEL` from it, so a line such as
+`CONFIG_WIFI_CFG_LOG_LEVEL=2` is ignored without an error. The numeric form is
+only for Arduino and PlatformIO build flags.
+
+A line that is compiled out cannot be turned back on with
+`esp_log_level_set()`. Below Info you lose the connection and provisioning
+trail that bug reports need, and No output also hides the configuration errors
+`wifi_cfg_init()` reports. Debug goes the other way: it compiles in the
+library's debug lines without compiling in debug lines anywhere else. They
+print once the runtime level is raised, for example with
+`esp_log_level_set("*", ESP_LOG_DEBUG)`.
+
+Once set, this option replaces `CONFIG_LOG_MAXIMUM_LEVEL` for the library in
+both directions. The project-wide levers still shrink everything else:
+`CONFIG_LOG_MAXIMUM_LEVEL`, and on ESP-IDF 5.5 and later `CONFIG_LOG_VERSION_2`,
+which ESP-IDF recommends for smaller binaries. For Arduino, see
+[Build options](../arduino.md#build-options).
 
 ## SoftAP Provisioning Portal
 
@@ -54,6 +92,14 @@ With it off, `wifi_cfg_start_ap()`, `wifi_cfg_stop_ap()`,
 `wifi_cfg_get_ap_config()` and `wifi_cfg_stop_http()` still link and
 return `ESP_ERR_NOT_SUPPORTED`, so application code keeps compiling;
 `cfg.enable_ap` is ignored.
+
+The portal needs the Wi-Fi driver's SoftAP support, so it depends on
+ESP-IDF's `CONFIG_ESP_WIFI_SOFTAP_SUPPORT`: turning that off turns the portal
+off too. With the portal off and no SoftAP of the application's own, set
+`CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n` as well to drop the driver's access-point
+code, about 46 KB more on the ESP32. See
+[Reducing Footprint](../guides/reducing-footprint) for this and the BLE
+options that shrink a provisioning build.
 
 ## CLI
 
@@ -192,6 +238,7 @@ SoftAP portal, REST API and captive DNS left out of the image entirely.
 
 ```kconfig
 CONFIG_WIFI_CFG_ENABLE_SOFTAP=n
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=n   # optional; only if the application runs no SoftAP itself
 CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL=y
 CONFIG_WIFI_CFG_IMPROV_SERIAL_UART_NUM=0
 CONFIG_ESP_CONSOLE_NONE=y   # optional; without it the console shares Improv's port

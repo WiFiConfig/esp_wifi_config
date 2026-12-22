@@ -7,6 +7,7 @@
 
 #include "esp_wifi_config.h"
 #include "esp_wifi_config_platform.h"
+#include "esp_wifi_config_log.h"
 #include "esp_idf_version.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
@@ -17,7 +18,6 @@
 #include "freertos/semphr.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
-#include "freertos/timers.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -182,7 +182,6 @@ typedef enum {
     WM_INT_EVT_AP_STARTED,          // AP started
     WM_INT_EVT_AP_STOPPED,          // AP stopped
     WM_INT_EVT_AP_STA_CONN,         // Client connected to AP
-    WM_INT_EVT_TEARDOWN_TIMER,      // Provisioning teardown delay expired
     WM_INT_EVT_PROV_BLE_RESTART,    // Restart prov mgr after BLE disconnect (IDF NimBLE workaround)
     WM_INT_EVT_START_PROVISIONING,  // wifi_cfg_start_provisioning() from an app task
     WM_INT_EVT_STOP_PROVISIONING,   // wifi_cfg_stop_provisioning() from an app task
@@ -215,7 +214,6 @@ typedef struct {
 typedef struct {
     // State
     wifi_state_t state;
-    bool initialized;
     bool ap_active;
     bool ble_active;                // BLE advertising currently running
     bool improv_ble_active;         // Improv BLE transport currently running
@@ -229,26 +227,38 @@ typedef struct {
     // Reconnect exhaustion
     uint16_t reconnect_attempt_count;  // Counter for post-connect reconnect exhaustion
 
-    // Provisioning teardown timer
-    TimerHandle_t teardown_timer;      // FreeRTOS one-shot timer for non-blocking teardown delay
+    // Pending provisioning teardown (stop_provisioning_on_connect with a
+    // provisioning_teardown_delay_ms). A deadline the manager task waits on,
+    // like reconnect_due_tick below; only that task reads or writes it.
+    bool teardown_pending;
+    TickType_t teardown_due_tick;
 
     // HTTP handler tracking
     bool http_handlers_registered;           // Prevent double register/unregister of all handlers
     bool provisioning_handlers_registered;   // Track provisioning-specific endpoints
 
-    // Config
+    // Config. In portal builds `config.default_ap` is also the live AP
+    // config: init resolves it in place (NVS, else the caller's default, then
+    // the per-field backfill) and wifi_cfg_set_ap_config() writes it. The
+    // caller's default only matters during init, so no second copy is kept.
     wifi_cfg_config_t config;
     
     // Saved data
     wifi_network_t networks[WIFI_CFG_MAX_NETWORKS];
     size_t network_count;
-    wifi_var_t vars[WIFI_CFG_MAX_VARS];
+    // WIFI_CFG_MAX_VARS entries, allocated only once there is a variable to
+    // hold (NVS, default_vars, or the first wifi_cfg_set_var()); NULL until
+    // then, and again after a factory reset. Every reader goes by var_count,
+    // which is 0 whenever this is NULL.
+    wifi_var_t *vars;
     size_t var_count;
-    wifi_cfg_ap_config_t ap_config;
     
-    // Auth credentials (from NVS)
+#if WIFI_CFG_SOFTAP
+    // HTTP Basic auth credentials (config.http.auth_*, else the deprecated
+    // NVS override, else "admin")
     char auth_username[32];
     char auth_password[64];
+#endif
     
     // ESP-IDF handles
     esp_netif_t *sta_netif;
@@ -269,7 +279,6 @@ typedef struct {
     
     // Retry state
     int retry_count;
-    int current_network_idx;
 
     // Pending auto-reconnect (scheduled, not slept on). Owned by the manager
     // task: it is the only writer of the deadline, and both fields are
@@ -288,19 +297,13 @@ typedef struct {
     bool reconnect_suppressed;
     char connected_ssid[32];        // SSID of currently connected network (empty if none)
     
-    // Scan results (temporary)
-    wifi_scan_result_t *scan_results;
-    size_t scan_count;
-    
 } wifi_cfg_ctx_t;
 
 // Global context
 extern wifi_cfg_ctx_t *g_wifi_cfg;
 
-static inline bool wifi_cfg_stopping(void)
-{
-    return g_wifi_cfg && (xEventGroupGetBits(g_wifi_cfg->event_group) & WIFI_STOPPING_BIT);
-}
+// True once wifi_cfg_deinit() has begun tearing the manager down.
+bool wifi_cfg_stopping(void);
 
 // =============================================================================
 // NVS Functions (esp_wifi_config_nvs.c)
@@ -313,8 +316,8 @@ esp_err_t wifi_cfg_nvs_load_vars(wifi_var_t *vars, size_t max_count, size_t *cou
 esp_err_t wifi_cfg_nvs_save_vars(const wifi_var_t *vars, size_t count);
 esp_err_t wifi_cfg_nvs_load_ap_config(wifi_cfg_ap_config_t *config);
 esp_err_t wifi_cfg_nvs_save_ap_config(const wifi_cfg_ap_config_t *config);
+// Deprecated NVS override of the HTTP Basic-auth credentials; removed in 0.6.0.
 esp_err_t wifi_cfg_nvs_load_auth(char *username, size_t ulen, char *password, size_t plen);
-esp_err_t wifi_cfg_nvs_save_auth(const char *username, const char *password);
 esp_err_t wifi_cfg_nvs_factory_reset(void);
 
 // =============================================================================
@@ -356,6 +359,24 @@ uint32_t wifi_cfg_calc_backoff_delay(int retry);
 
 // Human-readable auth mode string (REST /api/scan + CLI `wifi scan`).
 const char *wifi_cfg_auth_str(wifi_auth_mode_t auth);
+
+// Which of a new or an already-saved SSID wifi_cfg_store_network() accepts.
+typedef enum {
+    WIFI_CFG_STORE_ADD,     // new SSID only, else ESP_ERR_INVALID_STATE
+    WIFI_CFG_STORE_UPDATE,  // saved SSID only, else ESP_ERR_NOT_FOUND
+    WIFI_CFG_STORE_UPSERT,  // either
+} wifi_cfg_store_mode_t;
+
+// The one write path behind wifi_cfg_add_network(), _update_network() and
+// wifi_cfg_upsert_network(). Posts NETWORK_ADDED or NETWORK_UPDATED.
+esp_err_t wifi_cfg_store_network(const wifi_network_t *network, wifi_cfg_store_mode_t mode);
+
+// Add the network, or replace the saved one with the same SSID, in one locked
+// pass.
+static inline esp_err_t wifi_cfg_upsert_network(const wifi_network_t *network)
+{
+    return wifi_cfg_store_network(network, WIFI_CFG_STORE_UPSERT);
+}
 
 /**
  * @brief Put the SoftAP back if something else took it down.
@@ -497,18 +518,10 @@ static inline uint8_t rssi_to_quality(int8_t rssi) {
     return (uint8_t)(2 * (rssi + 100));
 }
 
-// Lock/unlock context
-static inline void wifi_cfg_lock(void) {
-    if (g_wifi_cfg && g_wifi_cfg->mutex) {
-        xSemaphoreTake(g_wifi_cfg->mutex, portMAX_DELAY);
-    }
-}
-
-static inline void wifi_cfg_unlock(void) {
-    if (g_wifi_cfg && g_wifi_cfg->mutex) {
-        xSemaphoreGive(g_wifi_cfg->mutex);
-    }
-}
+// Lock/unlock context. Defined once in esp_wifi_config.c: as `static inline`
+// here, -Os emitted an out-of-line copy of each in every file that used it.
+void wifi_cfg_lock(void);
+void wifi_cfg_unlock(void);
 
 #ifdef __cplusplus
 }

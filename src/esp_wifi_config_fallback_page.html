@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<!-- The portal's built-in page when the Web UI is off (WIFI_CFG_ENABLE_WEBUI=n).
+After editing, run tools/generate_arduino_assets.py. It drops HTML comments,
+whole-line // comments, indentation and blank lines, then gzips the page into
+esp_wifi_config_fallback_page.h, which is what the firmware serves. Line breaks
+are kept, so the script can rely on automatic semicolon insertion. -->
+<html><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 WiFi Setup</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#f0f4f8;padding:20px}
+.c{max-width:400px;margin:0 auto;background:#fff;padding:20px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.1)}
+h1{font-size:1.5em;margin-bottom:20px;color:#333}
+input,button{width:100%;padding:12px;margin:8px 0;border:1px solid #ddd;border-radius:8px;font-size:16px}
+button{background:#3b82f6;color:#fff;border:none;cursor:pointer}
+button:not(:disabled):hover{background:#2563eb}
+button:disabled{background:#cbd5e1;color:#64748b;cursor:not-allowed}
+.nets{margin:15px 0}
+.net{padding:10px;background:#f8fafc;margin:5px 0;border-radius:6px;cursor:pointer}
+.net:hover{background:#e2e8f0}
+.msg{padding:10px;border-radius:6px;margin:10px 0}
+.ok{background:#d1fae5;color:#065f46}
+.err{background:#fee2e2;color:#991b1b}
+</style></head><body>
+<div class="c"><h1>ESP32 WiFi Setup</h1>
+  <div id="nets" class="nets">Loading networks...</div>
+  <button id="scanBtn" onclick="scan()">Scan Networks</button>
+  <hr style="margin:20px 0;border:none;border-top:1px solid #eee">
+  <div id="msg"></div>
+  <input id="ssid" placeholder="WiFi Name (SSID)">
+  <input id="pass" type="password" placeholder="Password">
+  <button id="connectBtn" onclick="connect()">Connect</button>
+</div>
+<script>
+const API='/api/wifi',$=id=>document.getElementById(id)
+// An SSID is whatever anyone in radio range chooses to broadcast, so nothing
+// from the API is ever parsed as markup: text goes in through textContent.
+function msg(t,ok){
+  const m=$('msg')
+  m.className='msg '+(ok?'ok':'err')
+  m.textContent=t
+}
+function busy(b){
+  const c=$('connectBtn')
+  c.disabled=b
+  c.textContent=b?'Connecting...':'Connect'
+  $('scanBtn').disabled=b
+}
+async function scan(){
+  const l=$('nets')
+  l.textContent='Scanning...'
+  try{
+    const d=await(await fetch(API+'/scan')).json()
+    l.textContent=d.networks.length?'':'No networks'
+    d.networks.forEach(n=>{
+      const e=document.createElement('div')
+      e.className='net'
+      e.textContent=n.ssid+' ('+n.rssi+' dBm)'
+      e.onclick=()=>$('ssid').value=n.ssid
+      l.appendChild(e)
+    })
+  }catch(e){l.textContent='Scan failed'}
+}
+// Poll /status so 'Connecting...' ends by itself: on success, on a refused
+// association, or after the timeout -- a button that greys out forever is
+// worse than one that was never disabled. A fetch that throws is the AP
+// flapping as the STA joins, not a verdict, so it is ignored.
+async function watch(s){
+  for(let i=0;i<20;i++){
+    await new Promise(r=>setTimeout(r,1500))
+    try{
+      const d=await(await fetch(API+'/status')).json()
+      if(d.state==='connected'){msg('Connected to '+d.ssid+(d.ip?' ('+d.ip+')':''),1);busy(false);return}
+      if(i>2&&d.state==='disconnected'){msg('Could not connect to '+s+'. Check the password and try again.',0);busy(false);return}
+    }catch(e){}
+  }
+  msg('Still connecting to '+s+'. Reload this page to check.',0)
+  busy(false)
+}
+async function connect(){
+  const s=$('ssid').value,p=$('pass').value
+  if(!s){msg('Enter SSID',0);return}
+  busy(true)
+  try{
+    await fetch(API+'/networks',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ssid:s,password:p,priority:10})})
+    await fetch(API+'/connect',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ssid:s})})
+    msg('Connecting to '+s+'...',1)
+    watch(s)
+  }catch(e){msg('Error: '+e,0);busy(false)}
+}
+scan()
+</script></body></html>

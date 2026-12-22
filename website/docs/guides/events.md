@@ -154,9 +154,10 @@ notification would be the worse failure. If a post does fail, the library logs
 it at warning level:
 
 ```
-W (12345) wifi_cfg_event: event 'got_ip' not posted: ESP_ERR_TIMEOUT
+W (12345) wifi_cfg_event: event 4 not posted: ESP_ERR_TIMEOUT
 ```
 
+The number is the `wifi_cfg_event_t` value (4 is `WIFI_CFG_EVENT_GOT_IP`).
 If you see that, raise `CONFIG_ESP_SYSTEM_EVENT_QUEUE_SIZE` or find the handler
 that is blocking the loop.
 

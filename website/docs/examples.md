@@ -90,6 +90,15 @@ Provisioning.
 
 ---
 
+## [with_shared_httpd](https://github.com/WiFiConfig/esp_wifi_config/tree/main/examples/with_shared_httpd)
+
+The application starts its own HTTP server, registers a route on it, and hands
+it to the library through `.http.httpd`, so the application's routes and the
+library's live on one server and one port. See
+[Sharing the HTTP Server](./guides/http-server-sharing.md).
+
+---
+
 ## Arduino sketches
 
 Use Arduino-ESP32 **3.3.11** and ESP WiFi Config **0.3.1**. Follow the

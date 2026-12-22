@@ -172,14 +172,14 @@ void app_main(void)
         .auto_reconnect         = true,     // reconnect after a post-connect drop
         .max_reconnect_attempts = 0,        // 0 = keep trying forever
         // Only consulted when max_reconnect_attempts is non-zero. The other
-        // member of this enum is [DISABLED].
+        // member of this enum is deprecated and does nothing.
         .on_reconnect_exhausted = WIFI_ON_RECONNECT_EXHAUSTED_RESTART,
 
         // ── Provisioning lifecycle ───────────────────────────────────────
         // ON_FAILURE: start AP+BLE when nothing is saved, or when every saved
         // network fails. WHEN_UNPROVISIONED starts only on the first; MANUAL
-        // waits for wifi_cfg_start_provisioning(). ALWAYS exists but is
-        // currently [DISABLED] and behaves as MANUAL.
+        // waits for wifi_cfg_start_provisioning(). ALWAYS is deprecated and
+        // behaves as MANUAL.
         .provisioning_mode              = WIFI_PROV_ON_FAILURE,
         .stop_provisioning_on_connect   = false,
         .provisioning_teardown_delay_ms = 0,      // 0 = tear down immediately

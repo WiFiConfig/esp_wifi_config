@@ -19,6 +19,25 @@ static const char *TAG = "wifi_cfg";
 // Global context
 wifi_cfg_ctx_t *g_wifi_cfg = NULL;
 
+void wifi_cfg_lock(void)
+{
+    if (g_wifi_cfg && g_wifi_cfg->mutex) {
+        xSemaphoreTake(g_wifi_cfg->mutex, portMAX_DELAY);
+    }
+}
+
+void wifi_cfg_unlock(void)
+{
+    if (g_wifi_cfg && g_wifi_cfg->mutex) {
+        xSemaphoreGive(g_wifi_cfg->mutex);
+    }
+}
+
+bool wifi_cfg_stopping(void)
+{
+    return g_wifi_cfg && (xEventGroupGetBits(g_wifi_cfg->event_group) & WIFI_STOPPING_BIT);
+}
+
 // =============================================================================
 // Forward Declarations
 // =============================================================================
@@ -51,6 +70,7 @@ void wifi_cfg_send_event_data(const wifi_cfg_internal_msg_t *event)
 // Helpers
 // =============================================================================
 
+#if WIFI_CFG_SOFTAP
 /**
  * @brief Fill any documented per-field AP default the caller or NVS left blank
  *
@@ -85,12 +105,7 @@ static void normalize_ap_config(wifi_cfg_ap_config_t *ap)
     // Note: `password` is deliberately not defaulted — empty means "open
     // network", which is a real choice, not an unset field.
 }
-
-static void teardown_timer_callback(TimerHandle_t timer)
-{
-    (void)timer;
-    wifi_cfg_send_event(WM_INT_EVT_TEARDOWN_TIMER);
-}
+#endif /* WIFI_CFG_SOFTAP */
 
 // =============================================================================
 // Provisioning Orchestration
@@ -182,7 +197,6 @@ void wifi_cfg_prov_orchestrate_stop(void)
     // - Library owns it
     // - Mode is WIFI_HTTP_DISABLED
     // - Mode is WHEN_UNPROVISIONED or MANUAL
-    // - No reconnect constraint (enable_ap && on_reconnect_exhausted == PROVISION && max_reconnect_attempts > 0)
     // Guarded rather than left to the inline no-ops in the private header:
     // httpd_stop() is the esp_http_server API itself, not one of the library's
     // own entry points, and referencing it here would link the server back in
@@ -190,10 +204,7 @@ void wifi_cfg_prov_orchestrate_stop(void)
 #if WIFI_CFG_SOFTAP
     if (g_wifi_cfg->config.http_post_prov_mode == WIFI_HTTP_DISABLED &&
         g_wifi_cfg->httpd_owned && g_wifi_cfg->httpd) {
-        bool reconnect_constraint = (g_wifi_cfg->config.enable_ap &&
-            g_wifi_cfg->config.on_reconnect_exhausted == WIFI_ON_RECONNECT_EXHAUSTED_PROVISION &&
-            g_wifi_cfg->config.max_reconnect_attempts > 0);
-        bool can_teardown = !reconnect_constraint &&
+        bool can_teardown =
             (g_wifi_cfg->config.provisioning_mode == WIFI_PROV_WHEN_UNPROVISIONED ||
              g_wifi_cfg->config.provisioning_mode == WIFI_PROV_MANUAL);
 
@@ -213,6 +224,17 @@ void wifi_cfg_prov_orchestrate_stop(void)
 // =============================================================================
 // Initialization
 // =============================================================================
+
+// "<step> failed: <error>" for wifi_cfg_init(): an error when init gives up,
+// a warning when it carries on without that interface.
+static void init_step_failed(bool fatal, const char *step, esp_err_t err)
+{
+    if (fatal) {
+        ESP_LOGE(TAG, "%s failed: %s", step, esp_err_to_name(err));
+    } else {
+        ESP_LOGW(TAG, "%s failed: %s", step, esp_err_to_name(err));
+    }
+}
 
 wifi_cfg_config_t wifi_cfg_default_config(void)
 {
@@ -275,12 +297,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
     if (g_wifi_cfg->config.retry_interval_ms == 0 ||
         g_wifi_cfg->config.retry_max_interval_ms == 0) {
         ESP_LOGE(TAG, "retry_interval_ms=%lu retry_max_interval_ms=%lu: zero is "
-                      "not a usable backoff and is no longer patched. Start "
-                      "from the defaults:\n"
-                      "    wifi_cfg_config_t cfg = WIFI_CFG_DEFAULT_CONFIG();\n"
-                      "    cfg.enable_ap = true;   /* then your overrides */\n"
-                      "    wifi_cfg_init(&cfg);\n"
-                      "or pass NULL for the defaults unmodified.",
+                      "not a usable backoff. Start from WIFI_CFG_DEFAULT_CONFIG().",
                  (unsigned long)g_wifi_cfg->config.retry_interval_ms,
                  (unsigned long)g_wifi_cfg->config.retry_max_interval_ms);
         ret = ESP_ERR_INVALID_ARG;
@@ -289,25 +306,29 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
     if (g_wifi_cfg->config.max_retry_per_network == 0) {
         // Not unsafe, but the per-network loop never runs, so the device never
         // attempts a connection at all -- including the first one.
-        ESP_LOGW(TAG, "max_retry_per_network is 0: no connection will ever be "
-                      "attempted. Set it, or start from WIFI_CFG_DEFAULT_CONFIG().");
+        ESP_LOGW(TAG, "max_retry_per_network is 0: no connection will be attempted");
     }
 
-    // Both of these used to sit on zero, so omitting them selected the one
-    // value that does nothing. They were moved off zero in 0.2.0; reaching
-    // them now takes a deliberate choice, and it is still worth saying that
-    // the choice does not do what its name suggests.
-    if (g_wifi_cfg->config.provisioning_mode == WIFI_PROV_ALWAYS) {
-        ESP_LOGW(TAG, "provisioning_mode = WIFI_PROV_ALWAYS is [DISABLED] and "
-                      "behaves as WIFI_PROV_MANUAL: provisioning will not "
-                      "auto-start. WIFI_PROV_ON_FAILURE is the usual choice.");
+    // Both deprecated values have been [DISABLED] since 0.1.0: each would
+    // start provisioning, which fails when the application already owns the
+    // BLE stack. Replace them here, once, with what they have done since, so
+    // nothing past init has to know they exist. Named under a pragma because
+    // the header marks them deprecated; IDF only warns, but the warning
+    // would land in every build of this file.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    if (g_wifi_cfg->config.provisioning_mode == WIFI_PROV_ALWAYS ||
+        g_wifi_cfg->config.on_reconnect_exhausted == WIFI_ON_RECONNECT_EXHAUSTED_PROVISION) {
+        ESP_LOGW(TAG, "WIFI_PROV_ALWAYS/_EXHAUSTED_PROVISION are deprecated no-ops");
+        if (g_wifi_cfg->config.provisioning_mode == WIFI_PROV_ALWAYS) {
+            g_wifi_cfg->config.provisioning_mode = WIFI_PROV_MANUAL;
+        }
+        if (g_wifi_cfg->config.on_reconnect_exhausted == WIFI_ON_RECONNECT_EXHAUSTED_PROVISION) {
+            g_wifi_cfg->config.on_reconnect_exhausted = WIFI_ON_RECONNECT_EXHAUSTED_RESTART;
+            g_wifi_cfg->config.max_reconnect_attempts = 0;
+        }
     }
-    if (g_wifi_cfg->config.on_reconnect_exhausted == WIFI_ON_RECONNECT_EXHAUSTED_PROVISION &&
-        g_wifi_cfg->config.max_reconnect_attempts > 0) {
-        ESP_LOGW(TAG, "on_reconnect_exhausted = WIFI_ON_RECONNECT_EXHAUSTED_PROVISION "
-                      "is [DISABLED]; exhaustion will retry indefinitely%s.",
-                 g_wifi_cfg->config.enable_ap ? " and wifi_cfg_stop_http() will be refused" : "");
-    }
+#pragma GCC diagnostic pop
 
     // Passed straight through as sta.threshold.authmode, so an out-of-range
     // value would reach the driver; refuse it here instead.
@@ -335,7 +356,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
     // Init NVS
     ret = wifi_cfg_nvs_init();
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "NVS init failed: %s", esp_err_to_name(ret));
+        init_step_failed(true, "NVS init", ret);
         goto cleanup;
     }
     
@@ -354,7 +375,16 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
         wifi_cfg_nvs_save_networks(g_wifi_cfg->networks, g_wifi_cfg->network_count);
     }
     
-    // Load saved variables
+    // Load saved variables. The table only stays allocated if it ends up
+    // holding something; most applications never set a variable, and
+    // wifi_cfg_set_var() allocates it on first use. (A MAX_VARS of 0 has no
+    // table to load into, and calloc(0) would fail init.)
+#if WIFI_CFG_MAX_VARS > 0
+    g_wifi_cfg->vars = calloc(WIFI_CFG_MAX_VARS, sizeof(wifi_var_t));
+    if (!g_wifi_cfg->vars) {
+        ret = ESP_ERR_NO_MEM;
+        goto cleanup;
+    }
     ret = wifi_cfg_nvs_load_vars(g_wifi_cfg->vars, WIFI_CFG_MAX_VARS, &g_wifi_cfg->var_count);
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "Failed to load vars from NVS");
@@ -368,46 +398,66 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
         g_wifi_cfg->var_count = count;
         wifi_cfg_nvs_save_vars(g_wifi_cfg->vars, g_wifi_cfg->var_count);
     }
+    if (g_wifi_cfg->var_count == 0) {
+        free(g_wifi_cfg->vars);
+        g_wifi_cfg->vars = NULL;
+    }
+#endif
     
+#if WIFI_CFG_SOFTAP
     // Load AP config: if default_ap provided, use it (optionally ignoring NVS);
-    // otherwise fall back to NVS, then built-in defaults
-    if (config && config->default_ap.ssid[0]) {
-        if (config->always_use_ap_defaults) {
-            memcpy(&g_wifi_cfg->ap_config, &config->default_ap, sizeof(wifi_cfg_ap_config_t));
-        } else {
-            ret = wifi_cfg_nvs_load_ap_config(&g_wifi_cfg->ap_config);
-            if (ret != ESP_OK) {
-                memcpy(&g_wifi_cfg->ap_config, &config->default_ap, sizeof(wifi_cfg_ap_config_t));
+    // otherwise fall back to NVS, then built-in defaults. It is resolved in
+    // place -- config.default_ap is the live AP config from here on (see
+    // wifi_cfg_ctx_t) -- and the caller's struct is still there to fall back
+    // to. A NULL config took WIFI_CFG_DEFAULTS, whose default_ap is the
+    // built-in defaults, so it ends up where it always did.
+    wifi_cfg_ap_config_t *ap = &g_wifi_cfg->config.default_ap;
+    if (!(ap->ssid[0] && g_wifi_cfg->config.always_use_ap_defaults)) {
+        // Zeroed first, so a legacy NVS blob shorter than the struct leaves
+        // blanks for normalize_ap_config() rather than default_ap's fields.
+        memset(ap, 0, sizeof(*ap));
+        if (wifi_cfg_nvs_load_ap_config(ap) != ESP_OK) {
+            if (config && config->default_ap.ssid[0]) {
+                memcpy(ap, &config->default_ap, sizeof(*ap));
+            } else {
+                // normalize_ap_config() below backfills every other
+                // documented default; `password` is the one it leaves.
+                strncpy(ap->password, WIFI_CFG_DEFAULT_AP_PASSWORD, sizeof(ap->password) - 1);
             }
-        }
-    } else {
-        ret = wifi_cfg_nvs_load_ap_config(&g_wifi_cfg->ap_config);
-        if (ret != ESP_OK) {
-            // Nothing was loaded, so the struct is still the calloc'd zeros.
-            // normalize_ap_config() below backfills every other documented
-            // default; `password` is the one field it deliberately leaves.
-            strncpy(g_wifi_cfg->ap_config.password, WIFI_CFG_DEFAULT_AP_PASSWORD,
-                    sizeof(g_wifi_cfg->ap_config.password) - 1);
         }
     }
 
     // Whichever branch above ran, backfill the per-field AP defaults the
     // header documents. Partial default_ap structs and legacy NVS blobs
     // both land here with blanks.
-    normalize_ap_config(&g_wifi_cfg->ap_config);
+    normalize_ap_config(ap);
 
-    // Load auth credentials
+    // HTTP Basic auth credentials: config.http.auth_* where set, else the
+    // deprecated NVS keys auth_user / auth_pass, else the documented "admin".
+    // As in 0.5.0 the NVS keys apply to a NULL field or a NULL config (not to
+    // the "admin" that WIFI_CFG_DEFAULT_CONFIG() fills in). Removed in 0.6.0;
+    // the warning names only the cases where that changes what is checked.
+    const char *cfg_user = config ? config->http.auth_username : NULL;
+    const char *cfg_pass = config ? config->http.auth_password : NULL;
     strncpy(g_wifi_cfg->auth_username, "admin", sizeof(g_wifi_cfg->auth_username) - 1);
     strncpy(g_wifi_cfg->auth_password, "admin", sizeof(g_wifi_cfg->auth_password) - 1);
-    wifi_cfg_nvs_load_auth(g_wifi_cfg->auth_username, sizeof(g_wifi_cfg->auth_username),
-                          g_wifi_cfg->auth_password, sizeof(g_wifi_cfg->auth_password));
-    
-    if (config && config->http.auth_username) {
-        strncpy(g_wifi_cfg->auth_username, config->http.auth_username, sizeof(g_wifi_cfg->auth_username) - 1);
+    if (!cfg_user || !cfg_pass) {
+        wifi_cfg_nvs_load_auth(g_wifi_cfg->auth_username, sizeof(g_wifi_cfg->auth_username),
+                               g_wifi_cfg->auth_password, sizeof(g_wifi_cfg->auth_password));
+        if (g_wifi_cfg->config.http.enable_auth &&
+            ((!cfg_user && strcmp(g_wifi_cfg->auth_username, "admin") != 0) ||
+             (!cfg_pass && strcmp(g_wifi_cfg->auth_password, "admin") != 0))) {
+            ESP_LOGW(TAG, "HTTP auth from NVS keys auth_user/auth_pass is deprecated "
+                          "(removed in 0.6.0); set config.http.auth_username/auth_password");
+        }
     }
-    if (config && config->http.auth_password) {
-        strncpy(g_wifi_cfg->auth_password, config->http.auth_password, sizeof(g_wifi_cfg->auth_password) - 1);
+    if (cfg_user) {
+        strncpy(g_wifi_cfg->auth_username, cfg_user, sizeof(g_wifi_cfg->auth_username) - 1);
     }
+    if (cfg_pass) {
+        strncpy(g_wifi_cfg->auth_password, cfg_pass, sizeof(g_wifi_cfg->auth_password) - 1);
+    }
+#endif /* WIFI_CFG_SOFTAP */
     
 #ifdef ARDUINO_ARCH_ESP32
     ret = wifi_cfg_platform_init();
@@ -418,14 +468,14 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
     // Init TCP/IP stack (may have already been initialized by another component)
     ret = esp_netif_init();
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "netif init failed: %s", esp_err_to_name(ret));
+        init_step_failed(true, "netif init", ret);
         goto cleanup;
     }
     
     // Event loop (may have already been initialized by another component)
     ret = esp_event_loop_create_default();
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "event loop create failed: %s", esp_err_to_name(ret));
+        init_step_failed(true, "event loop create", ret);
         goto cleanup;
     }
     
@@ -460,7 +510,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
     wifi_init_config_t wifi_cfg = WIFI_INIT_CONFIG_DEFAULT();
     ret = esp_wifi_init(&wifi_cfg);
     if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE) {
-        ESP_LOGE(TAG, "WiFi init failed: %s", esp_err_to_name(ret));
+        init_step_failed(true, "WiFi init", ret);
         goto cleanup;
     }
     
@@ -474,13 +524,13 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
     // Set WiFi mode and start
     ret = esp_wifi_set_mode(WIFI_MODE_STA);
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "WiFi set mode failed: %s", esp_err_to_name(ret));
+        init_step_failed(true, "WiFi set mode", ret);
         goto cleanup;
     }
     
     ret = esp_wifi_start();
     if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "WiFi start failed: %s", esp_err_to_name(ret));
+        init_step_failed(true, "WiFi start", ret);
         goto cleanup;
     }
 
@@ -496,7 +546,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
         g_wifi_cfg->httpd = config ? config->http.httpd : NULL;
         ret = wifi_cfg_http_init();
         if (ret != ESP_OK) {
-            ESP_LOGW(TAG, "HTTP init failed: %s", esp_err_to_name(ret));
+            init_step_failed(false, "HTTP init", ret);
         }
     }
 #else
@@ -517,7 +567,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
 #ifdef CONFIG_WIFI_CFG_ENABLE_CLI
     ret = wifi_cfg_cli_init();
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "CLI init failed: %s", esp_err_to_name(ret));
+        init_step_failed(false, "CLI init", ret);
     }
 #endif
 
@@ -525,7 +575,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
 #ifdef WIFI_CFG_NEED_BLE
     ret = wifi_cfg_ble_init();
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "BLE init failed: %s", esp_err_to_name(ret));
+        init_step_failed(false, "BLE init", ret);
     }
 #endif
 
@@ -534,7 +584,7 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
 #ifdef CONFIG_WIFI_CFG_ENABLE_NETWORK_PROVISIONING
     ret = wifi_cfg_prov_init();
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Network Provisioning init failed: %s", esp_err_to_name(ret));
+        init_step_failed(false, "Network Provisioning init", ret);
     }
 #endif
 
@@ -542,11 +592,10 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
 #ifdef CONFIG_WIFI_CFG_ENABLE_IMPROV
     ret = wifi_cfg_improv_init();
     if (ret != ESP_OK) {
-        ESP_LOGW(TAG, "Improv init failed: %s", esp_err_to_name(ret));
+        init_step_failed(false, "Improv init", ret);
     }
 #endif
 
-    g_wifi_cfg->initialized = true;
     g_wifi_cfg->state = WIFI_STATE_DISCONNECTED;
 
     // Create manager task
@@ -558,14 +607,10 @@ esp_err_t wifi_cfg_init(const wifi_cfg_config_t *config)
         goto cleanup;
     }
 
-    // Create provisioning teardown timer (one-shot, dormant until needed)
-    g_wifi_cfg->teardown_timer = xTimerCreate("prov_td", pdMS_TO_TICKS(1000),
-                                               pdFALSE, NULL, teardown_timer_callback);
-
 #ifdef ARDUINO_ARCH_ESP32
     // Arduino's begin(false) waits for STA_START before returning, so that
     // event predates our handler registration. Kick the manager explicitly
-    // once all transports, synchronization objects and the timer are ready.
+    // once all transports and synchronization objects are ready.
     wifi_cfg_send_event(WM_INT_EVT_START);
 #endif
 
@@ -581,6 +626,7 @@ cleanup:
         if (g_wifi_cfg->task_stopped) vSemaphoreDelete(g_wifi_cfg->task_stopped);
         if (g_wifi_cfg->event_group) vEventGroupDelete(g_wifi_cfg->event_group);
         if (g_wifi_cfg->queue) vQueueDelete(g_wifi_cfg->queue);
+        free(g_wifi_cfg->vars);
         free(g_wifi_cfg);
         g_wifi_cfg = NULL;
     }
@@ -592,13 +638,6 @@ esp_err_t wifi_cfg_deinit(bool deinit_wifi)
     if (!g_wifi_cfg) return ESP_ERR_INVALID_STATE;
     if (xTaskGetCurrentTaskHandle() == g_wifi_cfg->task) return ESP_ERR_INVALID_STATE;
     
-    // Cancel teardown timer if running
-    if (g_wifi_cfg->teardown_timer) {
-        xTimerStop(g_wifi_cfg->teardown_timer, 0);
-        xTimerDelete(g_wifi_cfg->teardown_timer, portMAX_DELAY);
-        g_wifi_cfg->teardown_timer = NULL;
-    }
-
     // Interrupt connect/scan/backoff waits, then wait for the actual task exit.
     // A fixed delay can expire while the task still holds this context.
     xEventGroupSetBits(g_wifi_cfg->event_group, WIFI_STOPPING_BIT);
@@ -660,6 +699,7 @@ esp_err_t wifi_cfg_deinit(bool deinit_wifi)
     vSemaphoreDelete(g_wifi_cfg->mutex);
     vEventGroupDelete(g_wifi_cfg->event_group);
     vQueueDelete(g_wifi_cfg->queue);
+    free(g_wifi_cfg->vars);
     free(g_wifi_cfg);
     g_wifi_cfg = NULL;
     
@@ -671,6 +711,24 @@ esp_err_t wifi_cfg_deinit(bool deinit_wifi)
 // Event Handlers (Lightweight - just forward to task queue)
 // =============================================================================
 
+/**
+ * @brief Is a disconnect for `ssid` about the network we are connected to?
+ *
+ * A stale disconnect from a failed attempt at another network must not blow
+ * away a working connection. Before the task has recorded connected_ssid
+ * (STA_CONNECTED queued but not processed), a set WIFI_CONNECTED_BIT means
+ * the connection is up and the disconnect is stale (e.g. a failed OPT
+ * attempt processed after OPT-Roam connected). connected_ssid holds at most
+ * 31 characters, so only that much of `ssid` is compared.
+ */
+static bool disconnect_is_current(const char *ssid)
+{
+    if (g_wifi_cfg->connected_ssid[0] != '\0') {
+        return strncmp(g_wifi_cfg->connected_ssid, ssid, sizeof(g_wifi_cfg->connected_ssid) - 1) == 0;
+    }
+    return !(xEventGroupGetBits(g_wifi_cfg->event_group) & WIFI_CONNECTED_BIT);
+}
+
 static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                                int32_t event_id, void *event_data)
 {
@@ -680,14 +738,14 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
     
     switch (event_id) {
         case WIFI_EVENT_STA_START:
-            ESP_LOGI(TAG, "STA started");
+            ESP_LOGD(TAG, "STA started");
             // Trigger connection sequence now that WiFi is ready
             wifi_cfg_send_event(WM_INT_EVT_START);
             break;
             
         case WIFI_EVENT_STA_CONNECTED: {
             wifi_event_sta_connected_t *event = (wifi_event_sta_connected_t *)event_data;
-            ESP_LOGI(TAG, "STA connected to %s", event->ssid);
+            ESP_LOGD(TAG, "STA connected to %s", event->ssid);
             evt.type = WM_INT_EVT_STA_CONNECTED;
             strncpy(evt.data.connected.ssid, (char *)event->ssid, sizeof(evt.data.connected.ssid) - 1);
             evt.data.connected.channel = event->channel;
@@ -699,17 +757,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
             wifi_event_sta_disconnected_t *event = (wifi_event_sta_disconnected_t *)event_data;
             ESP_LOGW(TAG, "STA disconnected from %s, reason: %d", event->ssid, event->reason);
             // Only clear connected bit if this disconnect is for the network we're
-            // actually connected to; stale disconnects from failed attempts at other
-            // networks should not blow away a working connection.
-            bool is_current;
-            if (g_wifi_cfg->connected_ssid[0] != '\0') {
-                is_current = (strcmp(g_wifi_cfg->connected_ssid, (char *)event->ssid) == 0);
-            } else {
-                // connected_ssid not populated yet (STA_CONNECTED queued but not
-                // processed). If WIFI_CONNECTED_BIT is already set, we have a
-                // working connection and this disconnect is stale.
-                is_current = !(xEventGroupGetBits(g_wifi_cfg->event_group) & WIFI_CONNECTED_BIT);
-            }
+            // actually connected to (see disconnect_is_current()).
+            bool is_current = disconnect_is_current((char *)event->ssid);
             // FAIL_BIT unconditionally, to unblock the connect sequence retry
             // loop; only the connected bit depends on whose disconnect this is.
             xEventGroupSetBits(g_wifi_cfg->event_group, WIFI_FAIL_BIT);
@@ -724,23 +773,23 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
         }
         
         case WIFI_EVENT_SCAN_DONE:
-            ESP_LOGI(TAG, "Scan done");
+            ESP_LOGD(TAG, "Scan done");
             xEventGroupSetBits(g_wifi_cfg->event_group, WIFI_SCAN_DONE_BIT);
             break;
             
         case WIFI_EVENT_AP_START:
-            ESP_LOGI(TAG, "AP started");
+            ESP_LOGD(TAG, "AP started");
             wifi_cfg_send_event(WM_INT_EVT_AP_STARTED);
             break;
             
         case WIFI_EVENT_AP_STOP:
-            ESP_LOGI(TAG, "AP stopped");
+            ESP_LOGD(TAG, "AP stopped");
             wifi_cfg_send_event(WM_INT_EVT_AP_STOPPED);
             break;
             
         case WIFI_EVENT_AP_STACONNECTED: {
             wifi_event_ap_staconnected_t *event = (wifi_event_ap_staconnected_t *)event_data;
-            ESP_LOGI(TAG, "Station connected to AP, MAC: " MACSTR, MAC2STR(event->mac));
+            ESP_LOGD(TAG, "Station connected to AP, MAC: " MACSTR, MAC2STR(event->mac));
             evt.type = WM_INT_EVT_AP_STA_CONN;
             memcpy(evt.data.mac, event->mac, 6);
             wifi_cfg_send_event_data(&evt);
@@ -759,7 +808,7 @@ static void ip_event_handler(void *arg, esp_event_base_t event_base,
     switch (event_id) {
         case IP_EVENT_STA_GOT_IP: {
             ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-            ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+            ESP_LOGD(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
             // Set bit immediately to unblock connect sequence (avoid deadlock)
             xEventGroupSetBits(g_wifi_cfg->event_group, WIFI_CONNECTED_BIT);
             xEventGroupClearBits(g_wifi_cfg->event_group, WIFI_FAIL_BIT);
@@ -784,7 +833,7 @@ static void wifi_cfg_task(void *arg)
 {
     wifi_cfg_internal_msg_t evt;
     
-    ESP_LOGI(TAG, "Task started");
+    ESP_LOGD(TAG, "Task started");
     
     while (1) {
         if (wifi_cfg_stopping()) break;
@@ -804,6 +853,13 @@ static void wifi_cfg_task(void *arg)
             // interruption costs at most one tick of rounding.
             wait_ticks = (remaining > 0) ? (TickType_t)remaining : 0;
         }
+        // A pending provisioning teardown is the same kind of deadline; wake
+        // for whichever of the two comes first.
+        if (g_wifi_cfg->teardown_pending) {
+            int32_t remaining = (int32_t)(g_wifi_cfg->teardown_due_tick - xTaskGetTickCount());
+            TickType_t teardown_ticks = (remaining > 0) ? (TickType_t)remaining : 0;
+            if (teardown_ticks < wait_ticks) wait_ticks = teardown_ticks;
+        }
 
         if (xQueueReceive(g_wifi_cfg->queue, &evt, wait_ticks) == pdTRUE) {
             if (wifi_cfg_stopping()) break;
@@ -811,26 +867,6 @@ static void wifi_cfg_task(void *arg)
                 case WM_INT_EVT_START:
                     // Provisioning mode state machine
                     switch (g_wifi_cfg->config.provisioning_mode) {
-                        case WIFI_PROV_ALWAYS:
-                            // WIFI_PROV_ALWAYS is currently disabled:
-                            // wifi_cfg_prov_orchestrate_start() eventually calls
-                            // wifi_prov_mgr_start_provisioning(), which calls
-                            // nimble_port_init(). If the application has already
-                            // initialized the BLE stack, that call fails. Revisit
-                            // once we have an in-tree BLE provisioning path that
-                            // doesn't depend on Espressif's wifi_provisioning
-                            // component. Until then, treat ALWAYS like MANUAL
-                            // (connect only; provisioning must be started explicitly).
-                            ESP_LOGW(TAG, "WIFI_PROV_ALWAYS is disabled (BLE stack conflict); "
-                                          "treating as WIFI_PROV_MANUAL");
-#if 0
-                            wifi_cfg_prov_orchestrate_start();
-#endif
-                            if (g_wifi_cfg->network_count > 0) {
-                                wifi_cfg_start_connect_sequence();
-                            }
-                            break;
-
                         case WIFI_PROV_ON_FAILURE:
                         case WIFI_PROV_WHEN_UNPROVISIONED:
                             if (g_wifi_cfg->network_count == 0) {
@@ -844,6 +880,10 @@ static void wifi_cfg_task(void *arg)
                             if (g_wifi_cfg->network_count > 0) {
                                 wifi_cfg_start_connect_sequence();
                             }
+                            break;
+
+                        default:
+                            // WIFI_PROV_ALWAYS: wifi_cfg_init() made it MANUAL.
                             break;
                     }
                     break;
@@ -880,19 +920,7 @@ static void wifi_cfg_task(void *arg)
                     // Check if this disconnect is for the network we're actually
                     // connected to, or a stale event from a failed attempt at a
                     // different network during the connect sequence.
-                    bool is_current_network;
-                    if (g_wifi_cfg->connected_ssid[0] != '\0') {
-                        is_current_network = (strcmp(g_wifi_cfg->connected_ssid, evt.data.disconnect.ssid) == 0);
-                    } else {
-                        // connected_ssid not populated yet (STA_CONNECTED queued but
-                        // not processed). If WIFI_CONNECTED_BIT is set, the ISR
-                        // already recorded a successful connection and this disconnect
-                        // is stale (e.g. a failed OPT attempt processed after
-                        // OPT-Roam connected).
-                        is_current_network = !(xEventGroupGetBits(g_wifi_cfg->event_group) & WIFI_CONNECTED_BIT);
-                    }
-
-                    if (!is_current_network) {
+                    if (!disconnect_is_current(evt.data.disconnect.ssid)) {
                         // Stale disconnect for a network we're not connected to
                         // (e.g. failed attempt at OPT while connected to OPT-Roam).
                         // Don't touch connection state or trigger reconnect.
@@ -928,29 +956,6 @@ static void wifi_cfg_task(void *arg)
                                 ESP_LOGW(TAG, "Reconnect attempts exhausted, restarting device");
                                 esp_restart();
                             }
-
-                            // WIFI_ON_RECONNECT_EXHAUSTED_PROVISION is currently disabled:
-                            // wifi_cfg_prov_orchestrate_start() eventually calls
-                            // wifi_prov_mgr_start_provisioning(), which calls
-                            // nimble_port_init(). If the application has already
-                            // initialized the BLE stack, that call fails. Revisit
-                            // once we have an in-tree BLE provisioning path that
-                            // doesn't depend on Espressif's wifi_provisioning
-                            // component. Until then, treat PROVISION as
-                            // "continue retrying indefinitely" (equivalent to
-                            // max_reconnect_attempts = 0).
-                            ESP_LOGW(TAG, "WIFI_ON_RECONNECT_EXHAUSTED_PROVISION is disabled "
-                                          "(BLE stack conflict); continuing to retry");
-                            g_wifi_cfg->reconnect_attempt_count = 0;
-#if 0
-                            // Original behavior preserved for future re-enable.
-                            // WM_INT_EVT_START_PROVISIONING is back (the public
-                            // wifi_cfg_start_provisioning() posts it), so
-                            // removing the #if is all re-enabling takes.
-                            g_wifi_cfg->retry_count = 0;
-                            wifi_cfg_send_event(WM_INT_EVT_START_PROVISIONING);
-                            break;
-#endif
                         }
 
                         // Normal exponential backoff reconnect
@@ -999,10 +1004,10 @@ static void wifi_cfg_task(void *arg)
                     // Stop provisioning if configured and provisioning is active
                     if (g_wifi_cfg->config.stop_provisioning_on_connect && g_wifi_cfg->provisioning_active) {
                         if (g_wifi_cfg->config.provisioning_teardown_delay_ms > 0) {
-                            // Start teardown timer
-                            xTimerChangePeriod(g_wifi_cfg->teardown_timer,
-                                pdMS_TO_TICKS(g_wifi_cfg->config.provisioning_teardown_delay_ms), 0);
-                            xTimerStart(g_wifi_cfg->teardown_timer, 0);
+                            // Schedule the teardown; fired after the switch below
+                            g_wifi_cfg->teardown_due_tick = xTaskGetTickCount() +
+                                pdMS_TO_TICKS(g_wifi_cfg->config.provisioning_teardown_delay_ms);
+                            g_wifi_cfg->teardown_pending = true;
                             ESP_LOGI(TAG, "Provisioning teardown in %lu ms",
                                      (unsigned long)g_wifi_cfg->config.provisioning_teardown_delay_ms);
                         } else {
@@ -1059,20 +1064,13 @@ static void wifi_cfg_task(void *arg)
                     wifi_cfg_event_post(WIFI_CFG_EVENT_AP_STA_CONNECTED, evt.data.mac, 6);
                     break;
                     
-                case WM_INT_EVT_TEARDOWN_TIMER:
-                    ESP_LOGI(TAG, "Teardown timer expired");
-                    wifi_cfg_prov_orchestrate_stop();
-                    break;
-
                 case WM_INT_EVT_START_PROVISIONING:
                 case WM_INT_EVT_STOP_PROVISIONING:
                     // An explicit request from the application supersedes a
                     // teardown scheduled by stop_provisioning_on_connect:
                     // either it is about to happen now anyway, or the app
                     // has just asked for provisioning to stay up.
-                    if (g_wifi_cfg->teardown_timer) {
-                        xTimerStop(g_wifi_cfg->teardown_timer, 0);
-                    }
+                    g_wifi_cfg->teardown_pending = false;
                     if (evt.type == WM_INT_EVT_START_PROVISIONING) {
                         wifi_cfg_prov_orchestrate_start();
                     } else {
@@ -1104,6 +1102,16 @@ static void wifi_cfg_task(void *arg)
             }
         }
 
+        // Fire the scheduled provisioning teardown once its deadline passes
+        // (START/STOP_PROVISIONING cancel it above). Not once deinit has
+        // begun: deinit tears provisioning down itself.
+        if (g_wifi_cfg->teardown_pending && !wifi_cfg_stopping() &&
+            (int32_t)(xTaskGetTickCount() - g_wifi_cfg->teardown_due_tick) >= 0) {
+            g_wifi_cfg->teardown_pending = false;
+            ESP_LOGD(TAG, "Teardown timer expired");
+            wifi_cfg_prov_orchestrate_stop();
+        }
+
         // Fire the scheduled auto-reconnect once its deadline passes. Checked
         // after the switch so a message handled during the backoff (including
         // one that cancelled it) is always accounted for first. Cleared before
@@ -1122,7 +1130,7 @@ static void wifi_cfg_task(void *arg)
         }
     }
 task_exit:
-    ESP_LOGI(TAG, "Task stopped");
+    ESP_LOGD(TAG, "Task stopped");
     xSemaphoreGive(g_wifi_cfg->task_stopped);
     vTaskDelete(NULL);
 }
@@ -1258,7 +1266,8 @@ esp_err_t wifi_cfg_factory_reset(void)
     g_wifi_cfg->network_count = 0;
     memset(g_wifi_cfg->networks, 0, sizeof(g_wifi_cfg->networks));
     g_wifi_cfg->var_count = 0;
-    memset(g_wifi_cfg->vars, 0, sizeof(g_wifi_cfg->vars));
+    free(g_wifi_cfg->vars);
+    g_wifi_cfg->vars = NULL;
     wifi_cfg_unlock();
 
     return ESP_OK;

@@ -10,9 +10,24 @@ CONFIG_BT_ENABLED=y
 CONFIG_BT_BLUEDROID_ENABLED=y
 CONFIG_BT_CLASSIC_ENABLED=n
 CONFIG_BT_BLE_42_FEATURES_SUPPORTED=y
+# Improv advertises with the legacy (BLE 4.2) API. ESP-IDF does not support
+# BLE 4.2 and 5.0 features together, and 5.0 is on by default on every target
+# but the ESP32; turning it off also saves about 47 KB of flash on the S3.
+CONFIG_BT_BLE_50_FEATURES_SUPPORTED=n
 #   Or NimBLE (lighter, ~50KB flash / ~20KB RAM):
 #     CONFIG_BT_NIMBLE_ENABLED=y
 #     CONFIG_BT_NIMBLE_HOST_TASK_STACK_SIZE=6144
+
+# Improv needs only a GATT server, with no pairing. Leave out the host's GATT
+# client, central/observer roles and security manager: about 117 KB of flash
+# with Bluedroid on the ESP32, 23 KB with NimBLE. Keep them if the application
+# uses BLE itself as a central, a GATT client or with encrypted links. Only
+# the lines for the selected host take effect.
+CONFIG_BT_GATTC_ENABLE=n
+CONFIG_BT_BLE_SMP_ENABLE=n
+CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
+CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
+CONFIG_BT_NIMBLE_SECURITY_ENABLE=n
 
 # Improv WiFi (standard protocol — BLE stack is initialized automatically)
 CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE=y

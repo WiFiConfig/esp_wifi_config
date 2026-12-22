@@ -82,9 +82,11 @@ The request path stays `/assets/app.js`; the library adds
 The bundled Preact frontend exports its API client, stores and components
 (`frontend/src/lib.ts`) so a product UI can extend it rather than fork it.
 Build that UI with Vite into `www/` and embed the output exactly as above.
-See `frontend/README.md` in the library for the Vite alias setup.
+See the library's
+[`frontend/README.md`](https://github.com/WiFiConfig/esp_wifi_config/blob/main/frontend/README.md)
+for the Vite alias setup.
 
 ## REST API Reference
 
 The frontend talks to the device over the REST API; see
-[`website/docs/api/rest-api.md`](../../website/docs/api/rest-api.md).
+the [REST API reference](https://wificonfig.com/docs/api/rest-api).

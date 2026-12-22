@@ -17,10 +17,26 @@
 #include "esp_wifi_config_priv.h"
 #include "esp_wifi_config_redirect_url.h"
 #include "esp_log.h"
-#include "esp_chip_info.h"
 #include <string.h>
 
 static const char *TAG = "wifi_cfg_improv";
+
+/* The chip named in device info. A binary runs only on the target it was
+ * built for, so this is decided here rather than asked of the chip; any
+ * target not listed reports "ESP32", as runtime detection did. */
+#if CONFIG_IDF_TARGET_ESP32S2
+#define IMPROV_CHIP_VARIANT "ESP32-S2"
+#elif CONFIG_IDF_TARGET_ESP32S3
+#define IMPROV_CHIP_VARIANT "ESP32-S3"
+#elif CONFIG_IDF_TARGET_ESP32C3
+#define IMPROV_CHIP_VARIANT "ESP32-C3"
+#elif CONFIG_IDF_TARGET_ESP32C5
+#define IMPROV_CHIP_VARIANT "ESP32-C5"
+#elif CONFIG_IDF_TARGET_ESP32C6
+#define IMPROV_CHIP_VARIANT "ESP32-C6"
+#else
+#define IMPROV_CHIP_VARIANT "ESP32"
+#endif
 
 // =============================================================================
 // State
@@ -28,12 +44,6 @@ static const char *TAG = "wifi_cfg_improv";
 
 static improv_state_t s_state = IMPROV_STATE_AUTHORIZED;
 static improv_error_t s_error = IMPROV_ERROR_NONE;
-
-#define MAX_STATE_CBS 2
-static struct {
-    improv_state_change_cb_t cb;
-} s_state_cbs[MAX_STATE_CBS];
-static int s_state_cb_count = 0;
 
 // =============================================================================
 // Helpers: build Improv TLV strings
@@ -81,35 +91,34 @@ uint8_t wifi_cfg_improv_get_capabilities(void)
     return caps;
 }
 
+/*
+ * Push the state and error out on every transport built in. The transports
+ * are known at compile time, so they are called directly rather than
+ * registered; each one drops the update while it has no port or client to
+ * send it to.
+ */
+static void notify_transports(void)
+{
+#ifdef CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL
+    wifi_cfg_improv_serial_on_state(s_state, s_error);
+#endif
+#ifdef CONFIG_WIFI_CFG_ENABLE_IMPROV_BLE
+    wifi_cfg_improv_ble_on_state(s_state, s_error);
+#endif
+}
+
 void wifi_cfg_improv_set_state(improv_state_t state)
 {
     if (s_state == state) return;
     s_state = state;
-    ESP_LOGI(TAG, "State -> %d", state);
-
-    for (int i = 0; i < s_state_cb_count; i++) {
-        if (s_state_cbs[i].cb) {
-            s_state_cbs[i].cb(s_state, s_error);
-        }
-    }
+    ESP_LOGD(TAG, "State -> %d", state);
+    notify_transports();
 }
 
 void wifi_cfg_improv_set_error(improv_error_t error)
 {
     s_error = error;
-    for (int i = 0; i < s_state_cb_count; i++) {
-        if (s_state_cbs[i].cb) {
-            s_state_cbs[i].cb(s_state, s_error);
-        }
-    }
-}
-
-void wifi_cfg_improv_register_state_cb(improv_state_change_cb_t cb)
-{
-    if (s_state_cb_count < MAX_STATE_CBS) {
-        s_state_cbs[s_state_cb_count].cb = cb;
-        s_state_cb_count++;
-    }
+    notify_transports();
 }
 
 // =============================================================================
@@ -117,42 +126,19 @@ void wifi_cfg_improv_register_state_cb(improv_state_change_cb_t cb)
 // =============================================================================
 
 /**
- * Build an RPC result packet: [cmd_id, total_len, ...TLV strings...]
+ * Send an RPC result: [cmd_id, payload_len, payload...].
+ *
+ * Zero-copy: @p pkt is the whole packet, and the caller has already packed
+ * its payload at pkt + 2; this fills in the two header bytes and hands the
+ * packet on. Every caller's buffer is at most 2 + IMPROV_RPC_MAX_PAYLOAD, so
+ * the length byte can describe whatever payload it is given.
  */
-static void send_rpc_result(uint8_t cmd_id, const uint8_t *payload, size_t payload_len,
+static void send_rpc_result(uint8_t cmd_id, uint8_t *pkt, size_t payload_len,
                             improv_response_cb_t cb)
 {
-    /*
-     * Sized to the format's own ceiling, not one byte under it.
-     *
-     * This buffer used to be 256 -- two bytes of header plus room for 254 of
-     * payload -- while the length byte can describe 255 and the scan packer
-     * filled to exactly that. A neighbourhood that happened to pack flush with
-     * the packer's bound therefore produced a response this guard threw away
-     * without a word. Measured 2026-08-22 on a bench with thirteen APs: the
-     * device scanned, packed and checksummed an answer, and an Improv BLE
-     * client waited out its 30 s timeout. It is not a rare landing, and worse,
-     * it is not a random one -- the total is a function of which SSIDs are on
-     * the air, so it stays wrong for as long as the neighbourhood does.
-     *
-     * The guard stays, because a caller can still pass nonsense, but it is now
-     * only reachable by a payload the length byte could not have described,
-     * and it says so.
-     */
-    uint8_t buf[2 + IMPROV_RPC_MAX_PAYLOAD];
-    if (2 + payload_len > sizeof(buf)) {
-        ESP_LOGE(TAG, "RPC 0x%02x result dropped: %u-byte payload exceeds the "
-                      "%u the length byte can describe",
-                 cmd_id, (unsigned)payload_len, (unsigned)IMPROV_RPC_MAX_PAYLOAD);
-        return;
-    }
-
-    buf[0] = cmd_id;
-    buf[1] = (uint8_t)payload_len;
-    if (payload_len > 0) {
-        memcpy(buf + 2, payload, payload_len);
-    }
-    cb(IMPROV_SERIAL_TYPE_RPC_RESULT, buf, 2 + payload_len);
+    pkt[0] = cmd_id;
+    pkt[1] = (uint8_t)payload_len;
+    cb(IMPROV_SERIAL_TYPE_RPC_RESULT, pkt, 2 + payload_len);
 }
 
 // Pending WiFi settings response callback — used to send the RPC result
@@ -171,14 +157,16 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
         return;
     }
 
+    // Parsed straight into the network to add; both fields stay terminated.
+    wifi_network_t net = { .priority = 10 };
     size_t offset = 0;
     uint8_t ssid_len = data[offset++];
     if (offset + ssid_len > len) {
         wifi_cfg_improv_set_error(IMPROV_ERROR_INVALID_RPC);
         return;
     }
-    char ssid[33] = {0};
-    memcpy(ssid, data + offset, ssid_len > 32 ? 32 : ssid_len);
+    memcpy(net.ssid, data + offset,
+           ssid_len < sizeof(net.ssid) ? ssid_len : sizeof(net.ssid) - 1);
     offset += ssid_len;
 
     if (offset >= len) {
@@ -190,10 +178,10 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
         wifi_cfg_improv_set_error(IMPROV_ERROR_INVALID_RPC);
         return;
     }
-    char password[64] = {0};
-    memcpy(password, data + offset, pass_len > 63 ? 63 : pass_len);
+    memcpy(net.password, data + offset,
+           pass_len < sizeof(net.password) ? pass_len : sizeof(net.password) - 1);
 
-    ESP_LOGI(TAG, "RPC: Send WiFi Settings, SSID=%s", ssid);
+    ESP_LOGI(TAG, "RPC: Send WiFi Settings, SSID=%s", net.ssid);
 
     // Transition to PROVISIONING
     wifi_cfg_improv_set_error(IMPROV_ERROR_NONE);
@@ -204,17 +192,12 @@ static void handle_send_wifi_settings(const uint8_t *data, size_t len,
     s_pending_wifi_max_payload = max_payload;
 
     // Add network + connect via public API (non-blocking)
-    wifi_network_t net = {0};
-    strncpy(net.ssid, ssid, sizeof(net.ssid) - 1);
-    strncpy(net.password, password, sizeof(net.password) - 1);
-    net.priority = 10;
-
     esp_err_t ret = wifi_cfg_add_network(&net);
     if (ret == ESP_ERR_INVALID_STATE) {
         // Already exists — update
         wifi_cfg_update_network(&net);
     }
-    wifi_cfg_connect(ssid);
+    wifi_cfg_connect(net.ssid);
 
     // Response is sent from wifi_cfg_improv_on_got_ip / _on_disconnected
 }
@@ -235,20 +218,20 @@ static void send_redirect_url(uint8_t cmd_id, improv_response_cb_t cb,
     size_t cap = IMPROV_RPC_MAX_PAYLOAD;
     if (max_payload > 0 && max_payload < cap) cap = max_payload;
 
-    /* [len][url...] plus the helper's NUL, which is not sent. The URL may use
-     * every payload byte but the length byte, so out_size = cap leaves exactly
-     * cap - 1 for it. */
-    uint8_t payload[IMPROV_RPC_MAX_PAYLOAD + 1];
+    /* [cmd][len] header, then the payload [url_len][url...] plus the
+     * helper's NUL, which is not sent. The URL may use every payload byte but
+     * its length byte, so out_size = cap leaves exactly cap - 1 for it. */
+    uint8_t pkt[2 + IMPROV_RPC_MAX_PAYLOAD + 1];
     wifi_status_t status;
     wifi_cfg_get_status(&status);
     const char *tmpl = g_wifi_cfg ? g_wifi_cfg->config.improv.redirect_url : NULL;
-    size_t n = wcfg_redirect_url_build(tmpl, status.ip, (char *)payload + 1, cap);
+    size_t n = wcfg_redirect_url_build(tmpl, status.ip, (char *)pkt + 3, cap);
     if (n == 0 && tmpl && *tmpl) {
         ESP_LOGW(TAG, "redirect_url too long");
     }
-    payload[0] = (uint8_t)n;
+    pkt[2] = (uint8_t)n;
 
-    send_rpc_result(cmd_id, payload, n ? n + 1 : 0, cb);
+    send_rpc_result(cmd_id, pkt, n ? n + 1 : 0, cb);
 }
 
 /**
@@ -271,22 +254,22 @@ static void handle_get_current_state(improv_response_cb_t cb, size_t max_payload
 
 static void handle_identify(improv_response_cb_t cb)
 {
-    ESP_LOGI(TAG, "RPC: Identify");
+    ESP_LOGD(TAG, "RPC: Identify");
 
     if (g_wifi_cfg && g_wifi_cfg->config.improv.on_identify) {
         g_wifi_cfg->config.improv.on_identify();
     }
 
-    send_rpc_result(IMPROV_RPC_IDENTIFY, NULL, 0, cb);
+    uint8_t pkt[2];
+    send_rpc_result(IMPROV_RPC_IDENTIFY, pkt, 0, cb);
 }
 
 static void handle_get_device_info(improv_response_cb_t cb)
 {
-    ESP_LOGI(TAG, "RPC: Get Device Info");
+    ESP_LOGD(TAG, "RPC: Get Device Info");
 
     const char *fw_name = "esp_wifi_config";
     const char *fw_version = "1.0.0";
-    const char *chip_variant = "ESP32";
     const char *device_name = "";
 
     if (g_wifi_cfg) {
@@ -301,29 +284,16 @@ static void handle_get_device_info(improv_response_cb_t cb)
         }
     }
 
-    // Detect chip variant
-    esp_chip_info_t chip_info;
-    esp_chip_info(&chip_info);
-    switch (chip_info.model) {
-        case CHIP_ESP32:   chip_variant = "ESP32";   break;
-        case CHIP_ESP32S2: chip_variant = "ESP32-S2"; break;
-        case CHIP_ESP32S3: chip_variant = "ESP32-S3"; break;
-        case CHIP_ESP32C3: chip_variant = "ESP32-C3"; break;
-        case CHIP_ESP32C5: chip_variant = "ESP32-C5"; break;
-        case CHIP_ESP32H2: chip_variant = "ESP32-H2"; break;
-        case CHIP_ESP32C6: chip_variant = "ESP32-C6"; break;
-        default:           chip_variant = "ESP32";    break;
-    }
-
     // Build result: [fw_name, fw_version, chip_variant, device_name]
-    uint8_t payload[200];
+    uint8_t pkt[2 + 200];
+    uint8_t *payload = pkt + 2;
     size_t poff = 0;
-    append_tlv_string(payload, sizeof(payload), &poff, fw_name);
-    append_tlv_string(payload, sizeof(payload), &poff, fw_version);
-    append_tlv_string(payload, sizeof(payload), &poff, chip_variant);
-    append_tlv_string(payload, sizeof(payload), &poff, device_name);
+    append_tlv_string(payload, sizeof(pkt) - 2, &poff, fw_name);
+    append_tlv_string(payload, sizeof(pkt) - 2, &poff, fw_version);
+    append_tlv_string(payload, sizeof(pkt) - 2, &poff, IMPROV_CHIP_VARIANT);
+    append_tlv_string(payload, sizeof(pkt) - 2, &poff, device_name);
 
-    send_rpc_result(IMPROV_RPC_GET_DEVICE_INFO, payload, poff, cb);
+    send_rpc_result(IMPROV_RPC_GET_DEVICE_INFO, pkt, poff, cb);
 }
 
 static const char *auth_mode_str(wifi_auth_mode_t auth)
@@ -345,7 +315,7 @@ static const char *auth_mode_str(wifi_auth_mode_t auth)
 static void handle_get_wifi_networks(improv_response_cb_t cb,
                                      improv_transport_t transport, size_t max_payload)
 {
-    ESP_LOGI(TAG, "RPC: Get WiFi Networks (scan)");
+    ESP_LOGD(TAG, "RPC: Get WiFi Networks (scan)");
 
     wifi_scan_result_t *results = malloc(WIFI_CFG_MAX_SCAN_RESULTS * sizeof(wifi_scan_result_t));
     if (!results) {
@@ -361,14 +331,27 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
         wifi_cfg_improv_set_error(IMPROV_ERROR_UNKNOWN);
         return;
     }
-    ESP_LOGI(TAG, "Scan found %zu networks", count);
+    ESP_LOGD(TAG, "Scan found %zu networks", count);
 
     /*
      * The two specifications disagree here, so the transport says which it
      * wants. See improv_transport_t in the header for both quotes and for why
      * the difference matters more on serial than it looks.
      */
-    uint8_t payload[IMPROV_RPC_MAX_PAYLOAD];
+    /*
+     * Sized to the format's own ceiling, not one byte under it.
+     *
+     * The result buffer used to hold two bytes of header plus 254 of payload,
+     * while the length byte can describe 255 and this packer filled to exactly
+     * that. A neighbourhood that happened to pack flush with the bound
+     * therefore produced a response that was thrown away without a word.
+     * Measured 2026-08-22 on a bench with thirteen APs: the device scanned,
+     * packed and checksummed an answer, and an Improv BLE client waited out
+     * its 30 s timeout. The total is a function of which SSIDs are on the air,
+     * so it stays wrong for as long as the neighbourhood does.
+     */
+    uint8_t pkt[2 + IMPROV_RPC_MAX_PAYLOAD];
+    uint8_t *payload = pkt + 2;
     size_t poff = 0;
 
     /*
@@ -384,7 +367,7 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
      * arrive claiming bytes that never came. So the transport says what it can
      * carry and the list is cut to that.
      */
-    size_t cap = sizeof(payload);
+    size_t cap = IMPROV_RPC_MAX_PAYLOAD;
     if (max_payload > 0 && max_payload < cap) cap = max_payload;
 
     size_t sent = 0;
@@ -406,7 +389,7 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
             append_tlv_string(payload, cap, &poff, results[i].ssid);
             append_tlv_string(payload, cap, &poff, rssi_str);
             append_tlv_string(payload, cap, &poff, auth_str);
-            send_rpc_result(IMPROV_RPC_GET_WIFI_NETWORKS, payload, poff, cb);
+            send_rpc_result(IMPROV_RPC_GET_WIFI_NETWORKS, pkt, poff, cb);
             sent++;
             continue;
         }
@@ -435,9 +418,9 @@ static void handle_get_wifi_networks(improv_response_cb_t cb,
         /* "The final response (or the first if no networks are found) will
          * have 0 strings in the body." A client cannot otherwise tell the end
          * of the list from a slow radio. */
-        send_rpc_result(IMPROV_RPC_GET_WIFI_NETWORKS, payload, 0, cb);
+        send_rpc_result(IMPROV_RPC_GET_WIFI_NETWORKS, pkt, 0, cb);
     } else {
-        send_rpc_result(IMPROV_RPC_GET_WIFI_NETWORKS, payload, poff, cb);
+        send_rpc_result(IMPROV_RPC_GET_WIFI_NETWORKS, pkt, poff, cb);
     }
 
     free(results);
@@ -540,7 +523,6 @@ esp_err_t wifi_cfg_improv_init(void)
 
     s_state = IMPROV_STATE_AUTHORIZED;
     s_error = IMPROV_ERROR_NONE;
-    s_state_cb_count = 0;
 
 #ifdef CONFIG_WIFI_CFG_ENABLE_IMPROV_SERIAL
     {
@@ -575,7 +557,6 @@ esp_err_t wifi_cfg_improv_deinit(void)
     wifi_cfg_improv_ble_deinit();
 #endif
 
-    s_state_cb_count = 0;
     return ESP_OK;
 }
 
@@ -636,7 +617,6 @@ improv_error_t wifi_cfg_improv_get_error(void) { return IMPROV_ERROR_NONE; }
 uint8_t wifi_cfg_improv_get_capabilities(void) { return 0; }
 void wifi_cfg_improv_set_state(improv_state_t state) { (void)state; }
 void wifi_cfg_improv_set_error(improv_error_t error) { (void)error; }
-void wifi_cfg_improv_register_state_cb(improv_state_change_cb_t cb) { (void)cb; }
 void wifi_cfg_improv_handle_rpc(const uint8_t *data, size_t len,
                                 improv_response_cb_t response_cb,
                                 improv_transport_t transport, size_t max_payload) {

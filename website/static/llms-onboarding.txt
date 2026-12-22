@@ -103,7 +103,7 @@ Options:
   c) Manual trigger only (app calls wifi_cfg_start_provisioning() explicitly)
      -> WIFI_PROV_MANUAL
   d) [UNAVAILABLE - do not offer this] Always, including after provisioning.
-     WIFI_PROV_ALWAYS is disabled in the library and behaves as
+     WIFI_PROV_ALWAYS is deprecated (to be removed in 0.6.0) and acts as
      WIFI_PROV_MANUAL.
 
 RECOMMENDATIONS:
@@ -220,8 +220,8 @@ Q8b: (if Q8a = yes) Ask: If reconnection fails repeatedly, what happens?
        -> on_reconnect_exhausted already defaults to
           WIFI_ON_RECONNECT_EXHAUSTED_RESTART, so omit it
     c) [UNAVAILABLE - do not offer this] After N failures, re-enter
-       provisioning. WIFI_ON_RECONNECT_EXHAUSTED_PROVISION is disabled in the
-       library and behaves as "retry indefinitely".
+       provisioning. WIFI_ON_RECONNECT_EXHAUSTED_PROVISION is deprecated
+       (to be removed in 0.6.0) and acts as "retry indefinitely".
 
 Q9: CUSTOM VARIABLES
 --------------------

@@ -28,11 +28,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
-#if WIFI_CFG_ARDUINO_NIMBLE
 #include "freertos/semphr.h"
 #include "esp_wifi_config_ble_int.h"
-static SemaphoreHandle_t s_cmd_stopped;
-#endif
 
 static const char *TAG = "wifi_cfg_improv_ble";
 
@@ -69,8 +66,15 @@ typedef struct {
     uint16_t length;
 } improv_ble_cmd_msg_t;
 
-static QueueHandle_t s_cmd_queue = NULL;
-static TaskHandle_t  s_cmd_task  = NULL;
+/*
+ * The queue lives from init to deinit, because GATT callbacks can post to it
+ * whenever a client is connected. The task that drains it runs only between
+ * wifi_cfg_improv_ble_start() and _stop(), so a device that is not
+ * provisioning does not hold its stack.
+ */
+static QueueHandle_t     s_cmd_queue   = NULL;
+static TaskHandle_t      s_cmd_task    = NULL;
+static SemaphoreHandle_t s_cmd_stopped = NULL;
 
 // Latest RPC result — stored so the client can read the RPC Result
 // characteristic after writing a command (the spec-defined flow).
@@ -111,66 +115,53 @@ esp_err_t wifi_cfg_nimble_improv_enqueue(const uint8_t *data, size_t length)
 #include "host/ble_gatt.h"
 #include "host/ble_uuid.h"
 
-// 128-bit UUIDs for NimBLE
-static const ble_uuid128_t s_improv_svc_uuid = BLE_UUID128_INIT(
-    0x00, 0x80, 0x26, 0x78, 0x74, 0x27, 0x63, 0x46,
-    0x72, 0x22, 0x28, 0x62, 0x68, 0x77, 0x46, 0x00);
+// 128-bit UUIDs for NimBLE, from the same byte lists the other backends use
+#define IMPROV_NIMBLE_UUID128(bytes) { .u = { .type = BLE_UUID_TYPE_128 }, .value = bytes }
 
-static const ble_uuid128_t s_char_state_uuid = BLE_UUID128_INIT(
-    0x01, 0x80, 0x26, 0x78, 0x74, 0x27, 0x63, 0x46,
-    0x72, 0x22, 0x28, 0x62, 0x68, 0x77, 0x46, 0x00);
+static const ble_uuid128_t s_improv_svc_uuid = IMPROV_NIMBLE_UUID128(IMPROV_BLE_SVC_UUID_128);
+static const ble_uuid128_t s_char_state_uuid = IMPROV_NIMBLE_UUID128(IMPROV_BLE_CHAR_STATE_UUID_128);
+static const ble_uuid128_t s_char_error_uuid = IMPROV_NIMBLE_UUID128(IMPROV_BLE_CHAR_ERROR_UUID_128);
+static const ble_uuid128_t s_char_rpc_cmd_uuid = IMPROV_NIMBLE_UUID128(IMPROV_BLE_CHAR_RPC_CMD_UUID_128);
+static const ble_uuid128_t s_char_rpc_result_uuid = IMPROV_NIMBLE_UUID128(IMPROV_BLE_CHAR_RPC_RESULT_UUID_128);
+static const ble_uuid128_t s_char_capabilities_uuid = IMPROV_NIMBLE_UUID128(IMPROV_BLE_CHAR_CAPABILITIES_UUID_128);
 
-static const ble_uuid128_t s_char_error_uuid = BLE_UUID128_INIT(
-    0x02, 0x80, 0x26, 0x78, 0x74, 0x27, 0x63, 0x46,
-    0x72, 0x22, 0x28, 0x62, 0x68, 0x77, 0x46, 0x00);
+// Characteristics the stack-agnostic code below reads or notifies. The first
+// three index s_val_handle; each one rides in its characteristic's .arg.
+enum {
+    IMPROV_CHR_STATE,
+    IMPROV_CHR_ERROR,
+    IMPROV_CHR_RPC_RESULT,
+    IMPROV_CHR_CAPABILITIES,
+};
 
-static const ble_uuid128_t s_char_rpc_cmd_uuid = BLE_UUID128_INIT(
-    0x03, 0x80, 0x26, 0x78, 0x74, 0x27, 0x63, 0x46,
-    0x72, 0x22, 0x28, 0x62, 0x68, 0x77, 0x46, 0x00);
-
-static const ble_uuid128_t s_char_rpc_result_uuid = BLE_UUID128_INIT(
-    0x04, 0x80, 0x26, 0x78, 0x74, 0x27, 0x63, 0x46,
-    0x72, 0x22, 0x28, 0x62, 0x68, 0x77, 0x46, 0x00);
-
-static const ble_uuid128_t s_char_capabilities_uuid = BLE_UUID128_INIT(
-    0x05, 0x80, 0x26, 0x78, 0x74, 0x27, 0x63, 0x46,
-    0x72, 0x22, 0x28, 0x62, 0x68, 0x77, 0x46, 0x00);
-
-static uint16_t s_state_val_handle;
-static uint16_t s_error_val_handle;
-static uint16_t s_rpc_result_val_handle;
-static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+static uint16_t s_val_handle[IMPROV_CHR_CAPABILITIES];
 
 // Forward declarations for access callbacks
-static int improv_state_access(uint16_t conn, uint16_t attr,
-                               struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int improv_error_access(uint16_t conn, uint16_t attr,
-                               struct ble_gatt_access_ctxt *ctxt, void *arg);
+static int improv_read_access(uint16_t conn, uint16_t attr,
+                              struct ble_gatt_access_ctxt *ctxt, void *arg);
 static int improv_rpc_cmd_access(uint16_t conn, uint16_t attr,
                                  struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int improv_rpc_result_access(uint16_t conn, uint16_t attr,
-                                    struct ble_gatt_access_ctxt *ctxt, void *arg);
-static int improv_capabilities_access(uint16_t conn, uint16_t attr,
-                                      struct ble_gatt_access_ctxt *ctxt, void *arg);
 
 // GATT service definition (exported for NimBLE backend to merge)
 const struct ble_gatt_svc_def wifi_cfg_improv_nimble_svcs[] = {
     {
         .type = BLE_GATT_SVC_TYPE_PRIMARY,
         .uuid = &s_improv_svc_uuid.u,
-        .characteristics = (struct ble_gatt_chr_def[]) {
+        .characteristics = (const struct ble_gatt_chr_def[]) {
             {
                 // Current State (read + notify)
                 .uuid = &s_char_state_uuid.u,
-                .access_cb = improv_state_access,
-                .val_handle = &s_state_val_handle,
+                .access_cb = improv_read_access,
+                .arg = (void *)IMPROV_CHR_STATE,
+                .val_handle = &s_val_handle[IMPROV_CHR_STATE],
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
             },
             {
                 // Error State (read + notify)
                 .uuid = &s_char_error_uuid.u,
-                .access_cb = improv_error_access,
-                .val_handle = &s_error_val_handle,
+                .access_cb = improv_read_access,
+                .arg = (void *)IMPROV_CHR_ERROR,
+                .val_handle = &s_val_handle[IMPROV_CHR_ERROR],
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
             },
             {
@@ -182,14 +173,16 @@ const struct ble_gatt_svc_def wifi_cfg_improv_nimble_svcs[] = {
             {
                 // RPC Result (read + notify)
                 .uuid = &s_char_rpc_result_uuid.u,
-                .access_cb = improv_rpc_result_access,
-                .val_handle = &s_rpc_result_val_handle,
+                .access_cb = improv_read_access,
+                .arg = (void *)IMPROV_CHR_RPC_RESULT,
+                .val_handle = &s_val_handle[IMPROV_CHR_RPC_RESULT],
                 .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
             },
             {
                 // Capabilities (read)
                 .uuid = &s_char_capabilities_uuid.u,
-                .access_cb = improv_capabilities_access,
+                .access_cb = improv_read_access,
+                .arg = (void *)IMPROV_CHR_CAPABILITIES,
                 .flags = BLE_GATT_CHR_F_READ,
             },
             { 0 }, // Terminator
@@ -198,26 +191,24 @@ const struct ble_gatt_svc_def wifi_cfg_improv_nimble_svcs[] = {
     { 0 }, // Terminator
 };
 
-static int improv_state_access(uint16_t conn, uint16_t attr,
-                               struct ble_gatt_access_ctxt *ctxt, void *arg)
+static int improv_read_access(uint16_t conn, uint16_t attr,
+                              struct ble_gatt_access_ctxt *ctxt, void *arg)
 {
-    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        uint8_t state = wifi_cfg_improv_get_state();
-        os_mbuf_append(ctxt->om, &state, 1);
-        return 0;
-    }
-    return BLE_ATT_ERR_UNLIKELY;
-}
+    if (ctxt->op != BLE_GATT_ACCESS_OP_READ_CHR) return BLE_ATT_ERR_UNLIKELY;
 
-static int improv_error_access(uint16_t conn, uint16_t attr,
-                               struct ble_gatt_access_ctxt *ctxt, void *arg)
-{
-    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        uint8_t error = wifi_cfg_improv_get_error();
-        os_mbuf_append(ctxt->om, &error, 1);
-        return 0;
+    uint8_t value;
+    const void *data = &value;
+    uint16_t len = 1;
+    switch ((uintptr_t)arg) {
+        case IMPROV_CHR_STATE:        value = wifi_cfg_improv_get_state(); break;
+        case IMPROV_CHR_ERROR:        value = wifi_cfg_improv_get_error(); break;
+        case IMPROV_CHR_CAPABILITIES: value = wifi_cfg_improv_get_capabilities(); break;
+        default: // IMPROV_CHR_RPC_RESULT
+            data = (const void *)s_rpc_result;
+            len = s_rpc_result_len;
+            break;
     }
-    return BLE_ATT_ERR_UNLIKELY;
+    return os_mbuf_append(ctxt->om, data, len) == 0 ? 0 : BLE_ATT_ERR_INSUFFICIENT_RES;
 }
 
 static int improv_rpc_cmd_access(uint16_t conn, uint16_t attr,
@@ -255,56 +246,25 @@ static int improv_rpc_cmd_access(uint16_t conn, uint16_t attr,
     return BLE_ATT_ERR_UNLIKELY;
 }
 
-static int improv_rpc_result_access(uint16_t conn, uint16_t attr,
-                                    struct ble_gatt_access_ctxt *ctxt, void *arg)
+/** Negotiated ATT MTU of the client link, or 0 when there is none. */
+static uint16_t improv_link_mtu(void)
 {
-    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        uint16_t len = s_rpc_result_len;
-        if (len > 0) {
-            os_mbuf_append(ctxt->om, (const void *)s_rpc_result, len);
+    /* ble_att_mtu() itself returns 0 for a handle it does not know. */
+    uint16_t conn = wifi_cfg_ble_nimble_conn_handle();
+    return conn == BLE_HS_CONN_HANDLE_NONE ? 0 : ble_att_mtu(conn);
+}
+
+/** Notify @p chr's new value to the connected client, if there is one. */
+static void improv_notify(int chr, const uint8_t *data, size_t len)
+{
+    uint16_t conn = wifi_cfg_ble_nimble_conn_handle();
+    if (conn == BLE_HS_CONN_HANDLE_NONE) {
+        if (chr == IMPROV_CHR_RPC_RESULT) {
+            ESP_LOGW(TAG, "RPC result notify skipped — no connection");
         }
-        return 0;
-    }
-    return BLE_ATT_ERR_UNLIKELY;
-}
-
-static int improv_capabilities_access(uint16_t conn, uint16_t attr,
-                                      struct ble_gatt_access_ctxt *ctxt, void *arg)
-{
-    if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
-        uint8_t caps = wifi_cfg_improv_get_capabilities();
-        os_mbuf_append(ctxt->om, &caps, 1);
-        return 0;
-    }
-    return BLE_ATT_ERR_UNLIKELY;
-}
-
-// Notify helpers (NimBLE)
-static void nimble_notify_state(void)
-{
-    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return;
-    uint8_t state = wifi_cfg_improv_get_state();
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(&state, 1);
-    if (om) ble_gatts_notify_custom(s_conn_handle, s_state_val_handle, om);
-}
-
-static void nimble_notify_error(void)
-{
-    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return;
-    uint8_t error = wifi_cfg_improv_get_error();
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(&error, 1);
-    if (om) ble_gatts_notify_custom(s_conn_handle, s_error_val_handle, om);
-}
-
-static void nimble_notify_rpc_result(const uint8_t *data, size_t len)
-{
-    if (s_conn_handle == BLE_HS_CONN_HANDLE_NONE) {
-        ESP_LOGW(TAG, "RPC result notify skipped — no connection");
         return;
     }
-    uint16_t mtu = ble_att_mtu(s_conn_handle);
-    ESP_LOGD(TAG, "Sending RPC result: %zu bytes (MTU=%d, max_notify=%d)",
-             len, mtu, mtu - 3);
+    uint16_t mtu = ble_att_mtu(conn);
 
     /*
      * NimBLE does not reject an over-long notification -- ble_att_tx_with_conn()
@@ -315,8 +275,8 @@ static void nimble_notify_rpc_result(const uint8_t *data, size_t len)
      * supposed to have made this unreachable.
      */
     if (mtu > 3 && len > (size_t)(mtu - 3)) {
-        ESP_LOGE(TAG, "RPC result is %u bytes but this link carries %u per "
-                      "notification; NimBLE will truncate it",
+        ESP_LOGE(TAG, "Notification is %u bytes but this link carries %u; "
+                      "NimBLE will truncate it",
                  (unsigned)len, (unsigned)(mtu - 3));
     }
 
@@ -324,34 +284,14 @@ static void nimble_notify_rpc_result(const uint8_t *data, size_t len)
     if (!om) {
         /* Silence here was indistinguishable from the device ignoring the
          * command. */
-        ESP_LOGE(TAG, "RPC result notify dropped: no mbuf for %u bytes",
+        ESP_LOGE(TAG, "Notification dropped: no mbuf for %u bytes",
                  (unsigned)len);
         return;
     }
-    int rc = ble_gatts_notify_custom(s_conn_handle, s_rpc_result_val_handle, om);
+    int rc = ble_gatts_notify_custom(conn, s_val_handle[chr], om);
     if (rc != 0) {
-        ESP_LOGE(TAG, "RPC result notify failed, rc=%d", rc);
+        ESP_LOGE(TAG, "Notification failed, rc=%d", rc);
     }
-}
-
-// Connection tracking (called from the NimBLE backend's GAP handler)
-void wifi_cfg_improv_ble_on_connect_nimble(uint16_t conn_handle)
-{
-    s_conn_handle = conn_handle;
-
-    // Do NOT send unsolicited notifications here.  On first connect
-    // Chrome hasn't discovered services yet so it ignores them.  But
-    // on reconnect Chrome has cached handle→characteristic mappings,
-    // and receiving notifications before startNotifications() is called
-    // confuses Chrome's Web Bluetooth state machine, causing the
-    // subsequent readValue() calls to hang until the supervision
-    // timeout fires.  The Improv SDK reads the initial state explicitly
-    // after subscribing — no push needed.
-}
-
-void wifi_cfg_improv_ble_on_disconnect_nimble(void)
-{
-    s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
 }
 
 #endif // CONFIG_BT_NIMBLE_ENABLED
@@ -387,6 +327,11 @@ enum {
 };
 
 static uint16_t improv_handle_table[IMPROV_IDX_NB];
+
+// The value attributes the stack-agnostic code below notifies.
+#define IMPROV_CHR_STATE       IMPROV_IDX_CHAR_STATE_VAL
+#define IMPROV_CHR_ERROR       IMPROV_IDX_CHAR_ERROR_VAL
+#define IMPROV_CHR_RPC_RESULT  IMPROV_IDX_CHAR_RPC_RESULT_VAL
 
 static const uint16_t primary_service_uuid = ESP_GATT_UUID_PRI_SERVICE;
 static const uint16_t character_declaration_uuid = ESP_GATT_UUID_CHAR_DECLARE;
@@ -527,7 +472,10 @@ void improv_bd_gatts_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
                 memcpy(improv_handle_table, param->add_attr_tab.handles,
                        sizeof(improv_handle_table));
                 esp_ble_gatts_start_service(improv_handle_table[IMPROV_IDX_SVC]);
-                ESP_LOGI(TAG, "Improv GATT service started (Bluedroid)");
+                ESP_LOGD(TAG, "Improv GATT service started (Bluedroid)");
+            } else {
+                ESP_LOGE(TAG, "Improv GATT attribute table failed, status=%d, handles=%d",
+                         (int)param->add_attr_tab.status, param->add_attr_tab.num_handle);
             }
             break;
 
@@ -549,39 +497,29 @@ void improv_bd_gatts_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
             s_bd_profile.connected = false;
             break;
 
-        case ESP_GATTS_READ_EVT:
-            if (param->read.handle == improv_handle_table[IMPROV_IDX_CHAR_STATE_VAL]) {
-                esp_gatt_rsp_t rsp = {0};
-                rsp.attr_value.len = 1;
+        case ESP_GATTS_READ_EVT: {
+            uint16_t handle = param->read.handle;
+            esp_gatt_rsp_t rsp = {0};
+            rsp.attr_value.len = 1;
+            if (handle == improv_handle_table[IMPROV_IDX_CHAR_STATE_VAL]) {
                 rsp.attr_value.value[0] = wifi_cfg_improv_get_state();
-                esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
-                                            param->read.trans_id, ESP_GATT_OK, &rsp);
-            } else if (param->read.handle == improv_handle_table[IMPROV_IDX_CHAR_ERROR_VAL]) {
-                esp_gatt_rsp_t rsp = {0};
-                rsp.attr_value.len = 1;
+            } else if (handle == improv_handle_table[IMPROV_IDX_CHAR_ERROR_VAL]) {
                 rsp.attr_value.value[0] = wifi_cfg_improv_get_error();
-                esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
-                                            param->read.trans_id, ESP_GATT_OK, &rsp);
-            } else if (param->read.handle == improv_handle_table[IMPROV_IDX_CHAR_CAPABILITIES_VAL]) {
-                esp_gatt_rsp_t rsp = {0};
-                rsp.attr_value.len = 1;
+            } else if (handle == improv_handle_table[IMPROV_IDX_CHAR_CAPABILITIES_VAL]) {
                 rsp.attr_value.value[0] = wifi_cfg_improv_get_capabilities();
-                esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
-                                            param->read.trans_id, ESP_GATT_OK, &rsp);
-            } else if (param->read.handle == improv_handle_table[IMPROV_IDX_CHAR_RPC_RESULT_VAL]) {
-                esp_gatt_rsp_t rsp = {0};
-                uint16_t copy = s_rpc_result_len;
-                if (copy > sizeof(rsp.attr_value.value)) {
-                    copy = sizeof(rsp.attr_value.value);
-                }
-                rsp.attr_value.len = copy;
-                if (copy > 0) {
-                    memcpy(rsp.attr_value.value, (const void *)s_rpc_result, copy);
-                }
-                esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
-                                            param->read.trans_id, ESP_GATT_OK, &rsp);
+            } else if (handle == improv_handle_table[IMPROV_IDX_CHAR_RPC_RESULT_VAL]) {
+                _Static_assert(sizeof(s_rpc_result) <= sizeof(rsp.attr_value.value),
+                               "an RPC result must fit one read response");
+                rsp.attr_value.len = s_rpc_result_len;
+                memcpy(rsp.attr_value.value, (const void *)s_rpc_result,
+                       rsp.attr_value.len);
+            } else {
+                break;
             }
+            esp_ble_gatts_send_response(gatts_if, param->read.conn_id,
+                                        param->read.trans_id, ESP_GATT_OK, &rsp);
             break;
+        }
 
         case ESP_GATTS_WRITE_EVT:
             if (!param->write.is_prep &&
@@ -607,31 +545,18 @@ void improv_bd_gatts_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_if,
     }
 }
 
-// Notify helpers (Bluedroid)
-static void bd_notify_state(void)
+/** Negotiated ATT MTU of the client link, or 0 when there is none. */
+static uint16_t improv_link_mtu(void)
 {
-    if (!s_bd_profile.connected || s_bd_profile.gatts_if == ESP_GATT_IF_NONE) return;
-    uint8_t state = wifi_cfg_improv_get_state();
-    esp_ble_gatts_send_indicate(s_bd_profile.gatts_if, s_bd_profile.conn_id,
-                                improv_handle_table[IMPROV_IDX_CHAR_STATE_VAL],
-                                1, &state, false);
+    return s_bd_profile.connected ? s_bd_mtu : 0;
 }
 
-static void bd_notify_error(void)
-{
-    if (!s_bd_profile.connected || s_bd_profile.gatts_if == ESP_GATT_IF_NONE) return;
-    uint8_t error = wifi_cfg_improv_get_error();
-    esp_ble_gatts_send_indicate(s_bd_profile.gatts_if, s_bd_profile.conn_id,
-                                improv_handle_table[IMPROV_IDX_CHAR_ERROR_VAL],
-                                1, &error, false);
-}
-
-static void bd_notify_rpc_result(const uint8_t *data, size_t len)
+/** Notify the value at @p idx to the connected client, if there is one. */
+static void improv_notify(int idx, const uint8_t *data, size_t len)
 {
     if (!s_bd_profile.connected || s_bd_profile.gatts_if == ESP_GATT_IF_NONE) return;
     esp_ble_gatts_send_indicate(s_bd_profile.gatts_if, s_bd_profile.conn_id,
-                                improv_handle_table[IMPROV_IDX_CHAR_RPC_RESULT_VAL],
-                                len, (uint8_t *)data, false);
+                                improv_handle_table[idx], len, (uint8_t *)data, false);
 }
 
 #endif // CONFIG_BT_BLUEDROID_ENABLED
@@ -656,27 +581,26 @@ static void ble_response_cb(uint8_t type, const uint8_t *data, size_t len)
     uint16_t result_len = s_rpc_result_len;
 #if WIFI_CFG_ARDUINO_NIMBLE
     wifi_cfg_nimble_improv_result((const uint8_t *)s_rpc_result, result_len);
-#elif defined(CONFIG_BT_NIMBLE_ENABLED)
-    nimble_notify_rpc_result((const uint8_t *)s_rpc_result, result_len);
-#elif !WIFI_CFG_ARDUINO_NIMBLE && defined(CONFIG_BT_BLUEDROID_ENABLED)
-    bd_notify_rpc_result((const uint8_t *)s_rpc_result, result_len);
+#else
+    improv_notify(IMPROV_CHR_RPC_RESULT, (const uint8_t *)s_rpc_result, result_len);
 #endif
 }
 
 // =============================================================================
-// State change callback (push state/error notifications)
+// State change notification (from protocol core -> BLE notify)
 // =============================================================================
 
-static void ble_state_change_cb(improv_state_t state, improv_error_t error)
+void wifi_cfg_improv_ble_on_state(improv_state_t state, improv_error_t error)
 {
 #if WIFI_CFG_ARDUINO_NIMBLE
     wifi_cfg_nimble_improv_state(state, error);
-#elif defined(CONFIG_BT_NIMBLE_ENABLED)
-    nimble_notify_state();
-    if (error != IMPROV_ERROR_NONE) nimble_notify_error();
-#elif !WIFI_CFG_ARDUINO_NIMBLE && defined(CONFIG_BT_BLUEDROID_ENABLED)
-    bd_notify_state();
-    if (error != IMPROV_ERROR_NONE) bd_notify_error();
+#else
+    uint8_t value = state;
+    improv_notify(IMPROV_CHR_STATE, &value, 1);
+    if (error != IMPROV_ERROR_NONE) {
+        value = error;
+        improv_notify(IMPROV_CHR_ERROR, &value, 1);
+    }
 #endif
 }
 
@@ -731,18 +655,10 @@ static bool improv_ble_frame_valid(const uint8_t *data, size_t len)
  */
 static size_t improv_ble_max_result_payload(void)
 {
-    uint16_t mtu = 0;
-
 #if WIFI_CFG_ARDUINO_NIMBLE
-    mtu = wifi_cfg_nimble_improv_mtu();
-#elif defined(CONFIG_BT_NIMBLE_ENABLED)
-    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        mtu = ble_att_mtu(s_conn_handle);
-    }
-#elif !WIFI_CFG_ARDUINO_NIMBLE && defined(CONFIG_BT_BLUEDROID_ENABLED)
-    if (s_bd_profile.connected) {
-        mtu = s_bd_mtu;
-    }
+    uint16_t mtu = wifi_cfg_nimble_improv_mtu();
+#else
+    uint16_t mtu = improv_link_mtu();
 #endif
 
     /* ble_att_mtu() returns 0 for a handle it does not know, and a stack that
@@ -775,10 +691,17 @@ static void improv_ble_cmd_task(void *param)
         }
         free(msg.data);
     }
-#if WIFI_CFG_ARDUINO_NIMBLE
     xSemaphoreGive(s_cmd_stopped);
-#endif
     vTaskDelete(NULL);
+}
+
+/** Free queued commands that no task will run. */
+static void improv_ble_cmd_drain(void)
+{
+    improv_ble_cmd_msg_t msg;
+    while (xQueueReceive(s_cmd_queue, &msg, 0) == pdTRUE) {
+        free(msg.data);
+    }
 }
 
 // =============================================================================
@@ -787,32 +710,18 @@ static void improv_ble_cmd_task(void *param)
 
 esp_err_t wifi_cfg_improv_ble_init(void)
 {
-    ESP_LOGI(TAG, "Initializing Improv BLE");
+    ESP_LOGD(TAG, "Initializing Improv BLE");
 
     s_cmd_queue = xQueueCreate(IMPROV_BLE_CMD_QUEUE_DEPTH, sizeof(improv_ble_cmd_msg_t));
     if (!s_cmd_queue) return ESP_ERR_NO_MEM;
 
-#if WIFI_CFG_ARDUINO_NIMBLE
     s_cmd_stopped = xSemaphoreCreateBinary();
     if (!s_cmd_stopped) {
         vQueueDelete(s_cmd_queue);
         s_cmd_queue = NULL;
         return ESP_ERR_NO_MEM;
     }
-#endif
-    BaseType_t ret = xTaskCreate(improv_ble_cmd_task, "improv_ble", IMPROV_BLE_CMD_TASK_STACK,
-                                  NULL, 5, &s_cmd_task);
-    if (ret != pdPASS) {
-#if WIFI_CFG_ARDUINO_NIMBLE
-        vSemaphoreDelete(s_cmd_stopped);
-        s_cmd_stopped = NULL;
-#endif
-        vQueueDelete(s_cmd_queue);
-        s_cmd_queue = NULL;
-        return ESP_ERR_NO_MEM;
-    }
-
-    wifi_cfg_improv_register_state_cb(ble_state_change_cb);
+    // The command task is created per session by wifi_cfg_improv_ble_start().
 
 #if !WIFI_CFG_ARDUINO_NIMBLE && defined(CONFIG_BT_BLUEDROID_ENABLED)
     // Register Improv GATT app. The GATTS callback is already registered by the
@@ -838,7 +747,7 @@ esp_err_t wifi_cfg_improv_ble_init(void)
 
 esp_err_t wifi_cfg_improv_ble_deinit(void)
 {
-    ESP_LOGI(TAG, "Deinitializing Improv BLE");
+    ESP_LOGD(TAG, "Deinitializing Improv BLE");
 
 #if !WIFI_CFG_ARDUINO_NIMBLE && defined(CONFIG_BT_BLUEDROID_ENABLED)
     if (s_bd_profile.gatts_if != ESP_GATT_IF_NONE) {
@@ -852,26 +761,15 @@ esp_err_t wifi_cfg_improv_ble_deinit(void)
     esp_err_t err = wifi_cfg_ble_backend_deinit();
     if (err != ESP_OK) return err;
 #endif
-    if (s_cmd_task) {
-#if WIFI_CFG_ARDUINO_NIMBLE
-        // Let an in-flight RPC release its allocations and notification mutex.
-        improv_ble_cmd_msg_t stop = {0};
-        xQueueSend(s_cmd_queue, &stop, portMAX_DELAY);
-        xSemaphoreTake(s_cmd_stopped, portMAX_DELAY);
-        vSemaphoreDelete(s_cmd_stopped);
-        s_cmd_stopped = NULL;
-#else
-        vTaskDelete(s_cmd_task);
-#endif
-        s_cmd_task = NULL;
-    }
+    wifi_cfg_improv_ble_stop();
     if (s_cmd_queue) {
-        improv_ble_cmd_msg_t msg;
-        while (xQueueReceive(s_cmd_queue, &msg, 0) == pdTRUE) {
-            free(msg.data);
-        }
+        improv_ble_cmd_drain();
         vQueueDelete(s_cmd_queue);
         s_cmd_queue = NULL;
+    }
+    if (s_cmd_stopped) {
+        vSemaphoreDelete(s_cmd_stopped);
+        s_cmd_stopped = NULL;
     }
 
     return ESP_OK;
@@ -879,15 +777,36 @@ esp_err_t wifi_cfg_improv_ble_deinit(void)
 
 esp_err_t wifi_cfg_improv_ble_start(void)
 {
-    ESP_LOGI(TAG, "Improv BLE started");
     // Advertising is handled by the main BLE backend — Improv service is
     // already registered in the GATT table. The backend's start_advertising()
-    // will include both service UUIDs.
+    // will include both service UUIDs. What is per-session here is the task
+    // that runs the RPCs.
+    if (s_cmd_task) return ESP_OK;
+    if (!s_cmd_queue) return ESP_ERR_INVALID_STATE;
+
+    // A command written while provisioning was stopped belongs to no session.
+    improv_ble_cmd_drain();
+    if (xTaskCreate(improv_ble_cmd_task, "improv_ble", IMPROV_BLE_CMD_TASK_STACK,
+                    NULL, 5, &s_cmd_task) != pdPASS) {
+        ESP_LOGE(TAG, "No memory for the Improv BLE command task");
+        return ESP_ERR_NO_MEM;
+    }
+    ESP_LOGI(TAG, "Improv BLE started");
     return ESP_OK;
 }
 
 esp_err_t wifi_cfg_improv_ble_stop(void)
 {
+    if (!s_cmd_task) return ESP_OK;
+
+    // Queue a stop marker behind any pending command and wait for the task to
+    // reach it, so an in-flight RPC finishes and frees what it holds instead
+    // of being deleted mid-way. Bounded by the longest RPC, a Wi-Fi scan.
+    improv_ble_cmd_msg_t stop = {0};
+    xQueueSend(s_cmd_queue, &stop, portMAX_DELAY);
+    xSemaphoreTake(s_cmd_stopped, portMAX_DELAY);
+    s_cmd_task = NULL;
+
     ESP_LOGI(TAG, "Improv BLE stopped");
     return ESP_OK;
 }

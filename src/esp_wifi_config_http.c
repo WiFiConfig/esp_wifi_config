@@ -405,15 +405,15 @@ static void json_copy_str(const cJSON *o, const char *key, char *dst, size_t cap
 
 // =============================================================================
 // Handlers
+//
+// None of these checks access itself: every route but the CORS preflight is
+// registered behind api_gate(), which has already run check_api_access() by
+// the time a handler is entered.
 // =============================================================================
 
 // GET /status
 static esp_err_t handler_get_status(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_status_t status;
     wifi_cfg_get_status(&status);
     
@@ -448,10 +448,6 @@ static esp_err_t handler_get_status(httpd_req_t *req)
 // GET /scan
 static esp_err_t handler_get_scan(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_scan_result_t results[WIFI_CFG_MAX_SCAN_RESULTS];
     size_t count = 0;
 
@@ -484,10 +480,6 @@ static esp_err_t handler_get_scan(httpd_req_t *req)
 // GET /networks
 static esp_err_t handler_get_networks(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_network_t networks[WIFI_CFG_MAX_NETWORKS];
     size_t count = 0;
     wifi_cfg_list_networks(networks, WIFI_CFG_MAX_NETWORKS, &count);
@@ -513,10 +505,6 @@ static esp_err_t handler_get_networks(httpd_req_t *req)
 // POST /networks
 static esp_err_t handler_post_networks(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     cJSON *json = read_json_body(req);
     if (!json) {
         return send_error(req, 400, "Invalid JSON");
@@ -539,12 +527,8 @@ static esp_err_t handler_post_networks(httpd_req_t *req)
     
     cJSON_Delete(json);
     
-    esp_err_t ret = wifi_cfg_add_network(&network);
-    if (ret == ESP_ERR_INVALID_STATE) {
-        // Network already exists — update it instead (upsert)
-        ret = wifi_cfg_update_network(&network);
-    }
-    if (ret != ESP_OK) {
+    // An SSID that is already saved is updated in place.
+    if (wifi_cfg_upsert_network(&network) != ESP_OK) {
         return send_error(req, 400, "Failed");
     }
     
@@ -554,10 +538,6 @@ static esp_err_t handler_post_networks(httpd_req_t *req)
 // DELETE /networks/:ssid
 static esp_err_t handler_delete_network(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     /* Sized to wifi_network_t.ssid: a 32-byte SSID is legal and storable
      * via POST /networks, so the path must be able to name it too. */
     char ssid[33];
@@ -576,10 +556,6 @@ static esp_err_t handler_delete_network(httpd_req_t *req)
 // PUT /networks/:ssid - Update network (password, priority)
 static esp_err_t handler_put_network(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     /* Sized to wifi_network_t.ssid: a 32-byte SSID is legal and storable
      * via POST /networks, so the path must be able to name it too. */
     char ssid[33];
@@ -618,10 +594,6 @@ static esp_err_t handler_put_network(httpd_req_t *req)
 // POST /connect
 static esp_err_t handler_post_connect(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     cJSON *json = read_json_body(req);
     if (json) {
         cJSON *ssid_item = cJSON_GetObjectItem(json, "ssid");
@@ -640,10 +612,6 @@ static esp_err_t handler_post_connect(httpd_req_t *req)
 // POST /disconnect
 static esp_err_t handler_post_disconnect(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_cfg_disconnect();
     return send_ok(req);
 }
@@ -651,10 +619,6 @@ static esp_err_t handler_post_disconnect(httpd_req_t *req)
 // GET /ap/status
 static esp_err_t handler_get_ap_status(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_ap_status_t status;
     wifi_cfg_get_ap_status(&status);
     
@@ -685,10 +649,6 @@ static esp_err_t handler_get_ap_status(httpd_req_t *req)
 // GET /ap/config
 static esp_err_t handler_get_ap_config(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_cfg_ap_config_t config;
     wifi_cfg_get_ap_config(&config);
     
@@ -715,10 +675,6 @@ static esp_err_t handler_get_ap_config(httpd_req_t *req)
 // PUT /ap/config
 static esp_err_t handler_put_ap_config(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     cJSON *json = read_json_body(req);
     if (!json) {
         return send_error(req, 400, "Invalid JSON");
@@ -755,10 +711,6 @@ static esp_err_t handler_put_ap_config(httpd_req_t *req)
 // POST /ap/start
 static esp_err_t handler_post_ap_start(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_cfg_ap_config_t *config = NULL;
     wifi_cfg_ap_config_t temp_config;
     
@@ -780,10 +732,6 @@ static esp_err_t handler_post_ap_start(httpd_req_t *req)
 // POST /ap/stop
 static esp_err_t handler_post_ap_stop(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     wifi_cfg_stop_ap();
     return send_ok(req);
 }
@@ -791,10 +739,6 @@ static esp_err_t handler_post_ap_stop(httpd_req_t *req)
 // GET /vars
 static esp_err_t handler_get_vars(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     /* Snapshot under the lock, then stream without it.
      *
      * Streaming straight out of g_wifi_cfg->vars[] would mean holding the
@@ -841,10 +785,6 @@ static esp_err_t handler_get_vars(httpd_req_t *req)
 // PUT /vars/:key
 static esp_err_t handler_put_var(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-    
     char key[32];   /* sized to wifi_cfg_var_t.key */
     if (!uri_path_param(req, key, sizeof(key), "key")) {
         return ESP_OK;   /* the 400 was sent; see send_error() */
@@ -874,10 +814,6 @@ static esp_err_t handler_put_var(httpd_req_t *req)
 // DELETE /vars/:key
 static esp_err_t handler_delete_var(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-
     char key[32];   /* sized to wifi_cfg_var_t.key */
     if (!uri_path_param(req, key, sizeof(key), "key")) {
         return ESP_OK;   /* the 400 was sent; see send_error() */
@@ -894,10 +830,6 @@ static esp_err_t handler_delete_var(httpd_req_t *req)
 // POST /factory_reset
 static esp_err_t handler_post_factory_reset(httpd_req_t *req)
 {
-    if (!check_api_access(req)) {
-        return ESP_OK;   /* the 401/403 was sent; see send_error() */
-    }
-
     esp_err_t ret = wifi_cfg_factory_reset();
     if (ret != ESP_OK) {
         return send_error(req, 500, "Reset failed");
@@ -914,82 +846,19 @@ static esp_err_t handler_post_factory_reset(httpd_req_t *req)
  * wifi_cfg_webui_init() in every source mode, and an unguarded handler here
  * is an unused-function warning in every consumer's build. */
 #ifndef CONFIG_WIFI_CFG_ENABLE_WEBUI
-static const char *simple_page_html =
-    "<!DOCTYPE html><html><head>"
-    "<meta charset='UTF-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>ESP32 WiFi Setup</title>"
-    "<style>"
-    "*{box-sizing:border-box;margin:0;padding:0}"
-    "body{font-family:system-ui,sans-serif;background:#f0f4f8;padding:20px}"
-    ".c{max-width:400px;margin:0 auto;background:#fff;padding:20px;border-radius:12px;box-shadow:0 2px 10px rgba(0,0,0,.1)}"
-    "h1{font-size:1.5em;margin-bottom:20px;color:#333}"
-    "input,select,button{width:100%;padding:12px;margin:8px 0;border:1px solid #ddd;border-radius:8px;font-size:16px}"
-    "button{background:#3b82f6;color:#fff;border:none;cursor:pointer}"
-    "button:not(:disabled):hover{background:#2563eb}"
-    "button:disabled{background:#cbd5e1;color:#64748b;cursor:not-allowed}"
-    ".nets{margin:15px 0}"
-    ".net{padding:10px;background:#f8fafc;margin:5px 0;border-radius:6px;cursor:pointer}"
-    ".net:hover{background:#e2e8f0}"
-    ".msg{padding:10px;border-radius:6px;margin:10px 0}"
-    ".ok{background:#d1fae5;color:#065f46}"
-    ".err{background:#fee2e2;color:#991b1b}"
-    "</style></head><body>"
-    "<div class='c'><h1>ESP32 WiFi Setup</h1>"
-    "<div id='nets' class='nets'><p>Loading networks...</p></div>"
-    "<button id='scanBtn' onclick='scan()'>Scan Networks</button>"
-    "<hr style='margin:20px 0;border:none;border-top:1px solid #eee'>"
-    "<div id='msg'></div>"
-    "<input id='ssid' placeholder='WiFi Name (SSID)'>"
-    "<input id='pass' type='password' placeholder='Password'>"
-    "<button id='connectBtn' onclick='connect()'>Connect</button>"
-    "</div>"
-    "<script>"
-    "const API='/api/wifi';"
-    "function msg(t,ok){document.getElementById('msg').innerHTML='<div class=\"msg '+(ok?'ok':'err')+'\">'+t+'</div>';}"
-    "function busy(b){const c=document.getElementById('connectBtn');"
-    "c.disabled=b;c.textContent=b?'Connecting...':'Connect';"
-    "document.getElementById('scanBtn').disabled=b;}"
-    "async function scan(){"
-    "document.getElementById('nets').innerHTML='<p>Scanning...</p>';"
-    "try{const r=await fetch(API+'/scan');const d=await r.json();"
-    "let h='';d.networks.forEach(n=>{"
-    "h+='<div class=\"net\" onclick=\"document.getElementById(\\'ssid\\').value=\\''+n.ssid+'\\'\">'+"
-    "n.ssid+' ('+n.rssi+' dBm)</div>';});"
-    "document.getElementById('nets').innerHTML=h||'<p>No networks</p>';"
-    "}catch(e){document.getElementById('nets').innerHTML='<p>Scan failed</p>';}}"
-    /* Poll /status so 'Connecting...' ends by itself: on success, on a refused
-       association, or after the timeout -- a button that greys out forever is
-       worse than one that was never disabled. A fetch that throws is the AP
-       flapping as the STA joins, not a verdict, so it is ignored. */
-    "async function watch(s){"
-    "for(let i=0;i<20;i++){"
-    "await new Promise(r=>setTimeout(r,1500));"
-    "try{const d=await(await fetch(API+'/status')).json();"
-    "if(d.state==='connected'){msg('Connected to '+d.ssid+(d.ip?' ('+d.ip+')':''),1);busy(false);return;}"
-    "if(i>2&&d.state==='disconnected'){"
-    "msg('Could not connect to '+s+'. Check the password and try again.',0);busy(false);return;}"
-    "}catch(e){}}"
-    "msg('Still connecting to '+s+'. Reload this page to check.',0);busy(false);}"
-    "async function connect(){"
-    "const s=document.getElementById('ssid').value;"
-    "const p=document.getElementById('pass').value;"
-    "if(!s){msg('Enter SSID',0);return;}"
-    "busy(true);"
-    "try{await fetch(API+'/networks',{method:'POST',headers:{'Content-Type':'application/json'},"
-    "body:JSON.stringify({ssid:s,password:p,priority:10})});"
-    "await fetch(API+'/connect',{method:'POST',headers:{'Content-Type':'application/json'},"
-    "body:JSON.stringify({ssid:s})});"
-    "msg('Connecting to '+s+'...',1);"
-    "watch(s);"
-    "}catch(e){msg('Error: '+e,0);busy(false);}}"
-    "scan();"
-    "</script></body></html>";
+/* The page's source is esp_wifi_config_fallback_page.html. The firmware
+ * carries it gzipped (about 1.4 KB instead of 3.1 KB), as a C array that
+ * tools/generate_arduino_assets.py regenerates and CI checks is current: a
+ * checked-in array rather than a CMake step, because Arduino and PlatformIO
+ * builds have no component CMake. */
+#include "esp_wifi_config_fallback_page.h"
 
 static esp_err_t handler_simple_page(httpd_req_t *req)
 {
     add_cors_headers(req);
     httpd_resp_set_type(req, "text/html");
-    httpd_resp_send(req, simple_page_html, strlen(simple_page_html));
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+    httpd_resp_send(req, (const char *)fallback_page_gz, sizeof(fallback_page_gz));
     return ESP_OK;
 }
 #endif // !CONFIG_WIFI_CFG_ENABLE_WEBUI
@@ -1018,8 +887,8 @@ static esp_err_t handler_captive_detect(httpd_req_t *req)
 {
     // Get AP IP for redirect
     char redirect_url[64];
-    if (g_wifi_cfg->ap_config.ip[0]) {
-        snprintf(redirect_url, sizeof(redirect_url), "http://%s/", g_wifi_cfg->ap_config.ip);
+    if (g_wifi_cfg->config.default_ap.ip[0]) {
+        snprintf(redirect_url, sizeof(redirect_url), "http://%s/", g_wifi_cfg->config.default_ap.ip);
     } else {
         snprintf(redirect_url, sizeof(redirect_url), "http://192.168.4.1/");
     }
@@ -1039,61 +908,78 @@ static esp_err_t handler_captive_detect(httpd_req_t *req)
 // Init / Deinit
 // =============================================================================
 
-// Static URI strings (must persist after function returns)
-enum {
-    URI_STATUS,
-    URI_SCAN,
-    URI_NETWORKS,
-    URI_NETWORKS_WILDCARD,
-    URI_CONNECT,
-    URI_DISCONNECT,
-    URI_AP_STATUS,
-    URI_AP_CONFIG,
-    URI_AP_START,
-    URI_AP_STOP,
-    URI_VARS,
-    URI_VARS_WILDCARD,
-    URI_FACTORY_RESET,
-    URI_OPTIONS_WILDCARD,
-    URI_SLOT_COUNT
-};
-static char uri_slots[URI_SLOT_COUNT][64];
-
 /* The API's routes, in registration order.
  *
  * esp_http_server matches in registration order, so this table *is* the
  * dispatch precedence: the wildcards have to stay behind the exact paths that
  * share their prefix, and the catch-all OPTIONS route has to stay last.
  *
- * Several routes share a URI and differ only in method, so `slot` -- not the
- * row index -- names the buffer the path is built into. Registration and
+ * A route's path is the API base plus `suffix`, built on the stack by
+ * api_route_uri() and thrown away: httpd_register_uri_handler() strdup()s the
+ * URI it is given (httpd_uri.c, IDF 5.4 and 5.5), and
+ * httpd_unregister_uri_handler() finds it again by strcmp(), so unregistration
+ * rebuilds the same string rather than keeping one per route. Registration and
  * unregistration both walk this table, which is what keeps them in step. */
-static const struct {
-    uint8_t slot;
+typedef struct {
     const char *suffix;
     httpd_method_t method;
     esp_err_t (*handler)(httpd_req_t *r);
-} api_routes[] = {
-    { URI_STATUS,            "/status",         HTTP_GET,     handler_get_status         },
-    { URI_SCAN,              "/scan",           HTTP_GET,     handler_get_scan           },
-    { URI_NETWORKS,          "/networks",       HTTP_GET,     handler_get_networks       },
-    { URI_NETWORKS,          "/networks",       HTTP_POST,    handler_post_networks      },
-    { URI_NETWORKS_WILDCARD, "/networks/*",     HTTP_PUT,     handler_put_network        },
-    { URI_NETWORKS_WILDCARD, "/networks/*",     HTTP_DELETE,  handler_delete_network     },
-    { URI_CONNECT,           "/connect",        HTTP_POST,    handler_post_connect       },
-    { URI_DISCONNECT,        "/disconnect",     HTTP_POST,    handler_post_disconnect    },
-    { URI_AP_STATUS,         "/ap/status",      HTTP_GET,     handler_get_ap_status      },
-    { URI_AP_CONFIG,         "/ap/config",      HTTP_GET,     handler_get_ap_config      },
-    { URI_AP_CONFIG,         "/ap/config",      HTTP_PUT,     handler_put_ap_config      },
-    { URI_AP_START,          "/ap/start",       HTTP_POST,    handler_post_ap_start      },
-    { URI_AP_STOP,           "/ap/stop",        HTTP_POST,    handler_post_ap_stop       },
-    { URI_VARS,              "/vars",           HTTP_GET,     handler_get_vars           },
-    { URI_VARS_WILDCARD,     "/vars/*",         HTTP_PUT,     handler_put_var            },
-    { URI_VARS_WILDCARD,     "/vars/*",         HTTP_DELETE,  handler_delete_var         },
-    { URI_FACTORY_RESET,     "/factory_reset",  HTTP_POST,    handler_post_factory_reset },
+} api_route_t;
+
+static const api_route_t api_routes[] = {
+    { "/status",         HTTP_GET,     handler_get_status         },
+    { "/scan",           HTTP_GET,     handler_get_scan           },
+    { "/networks",       HTTP_GET,     handler_get_networks       },
+    { "/networks",       HTTP_POST,    handler_post_networks      },
+    { "/networks/*",     HTTP_PUT,     handler_put_network        },
+    { "/networks/*",     HTTP_DELETE,  handler_delete_network     },
+    { "/connect",        HTTP_POST,    handler_post_connect       },
+    { "/disconnect",     HTTP_POST,    handler_post_disconnect    },
+    { "/ap/status",      HTTP_GET,     handler_get_ap_status      },
+    { "/ap/config",      HTTP_GET,     handler_get_ap_config      },
+    { "/ap/config",      HTTP_PUT,     handler_put_ap_config      },
+    { "/ap/start",       HTTP_POST,    handler_post_ap_start      },
+    { "/ap/stop",        HTTP_POST,    handler_post_ap_stop       },
+    { "/vars",           HTTP_GET,     handler_get_vars           },
+    { "/vars/*",         HTTP_PUT,     handler_put_var            },
+    { "/vars/*",         HTTP_DELETE,  handler_delete_var         },
+    { "/factory_reset",  HTTP_POST,    handler_post_factory_reset },
     /* OPTIONS catch-all for CORS preflight -- must stay last. */
-    { URI_OPTIONS_WILDCARD,  "/*",              HTTP_OPTIONS, handler_options            },
+    { "/*",              HTTP_OPTIONS, handler_options            },
 };
+
+/* Room for the base path plus the longest suffix; a longer base is truncated
+ * the same way at registration and unregistration, so the two still agree. */
+#define API_URI_MAX 64
+
+static void api_route_uri(char uri[API_URI_MAX], size_t route)
+{
+    const char *base = g_wifi_cfg->config.http.api_base_path;
+    if (!base) base = "/api/wifi";
+    snprintf(uri, API_URI_MAX, "%s%s", base, api_routes[route].suffix);
+}
+
+/**
+ * @brief The one access check in front of every API route.
+ *
+ * Each api_routes[] row is registered with this as its handler and the row
+ * itself as user_ctx, so the pre-request hook and Basic Auth run in exactly one
+ * place and a route added to the table cannot forget them. The OPTIONS
+ * preflight is the exception and is registered directly: browsers send it
+ * without credentials, and it has never been gated.
+ *
+ * The row is read before the check so that nothing the application's
+ * pre_request_hook does to @p req can redirect the call.
+ */
+static esp_err_t api_gate(httpd_req_t *req)
+{
+    const api_route_t *route = req->user_ctx;
+
+    if (!check_api_access(req)) {
+        return ESP_OK;   /* the 401/403 was sent; see send_error() */
+    }
+    return route->handler(req);
+}
 
 // =============================================================================
 // Register API-only handlers (persist after provisioning stops)
@@ -1131,17 +1017,16 @@ esp_err_t wifi_cfg_http_register_api_handlers(void)
 {
     if (!g_wifi_cfg || !g_wifi_cfg->httpd) return ESP_ERR_INVALID_STATE;
 
-    const char *base = g_wifi_cfg->config.http.api_base_path;
-    if (!base) base = "/api/wifi";
-
     for (size_t i = 0; i < sizeof(api_routes) / sizeof(api_routes[0]); i++) {
-        char *uri = uri_slots[api_routes[i].slot];
-        snprintf(uri, sizeof(uri_slots[0]), "%s%s", base, api_routes[i].suffix);
+        char uri[API_URI_MAX];
+        api_route_uri(uri, i);
 
         httpd_uri_t handler_uri = {
             .uri = uri,
             .method = api_routes[i].method,
-            .handler = api_routes[i].handler,
+            .handler = api_routes[i].method == HTTP_OPTIONS ? api_routes[i].handler
+                                                            : api_gate,
+            .user_ctx = (void *)&api_routes[i],
         };
         register_uri(&handler_uri);
     }
@@ -1160,23 +1045,29 @@ esp_err_t wifi_cfg_http_register_api_handlers(void)
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "API handlers registered");
+    ESP_LOGD(TAG, "API handlers registered");
     return ESP_OK;
 }
 
 static esp_err_t wifi_cfg_http_unregister_api_handlers(void)
 {
     if (!g_wifi_cfg || !g_wifi_cfg->httpd) return ESP_ERR_INVALID_STATE;
+    /* Only what this library registered: the paths are rebuilt rather than
+     * remembered, so without this an unregister that was never preceded by a
+     * registration (deinit after WIFI_HTTP_DISABLED, a second stop) would take
+     * out an application's own handler that happens to sit on one of them. */
+    if (!g_wifi_cfg->http_handlers_registered) return ESP_OK;
 
     httpd_handle_t httpd = g_wifi_cfg->httpd;
 
     for (size_t i = 0; i < sizeof(api_routes) / sizeof(api_routes[0]); i++) {
-        httpd_unregister_uri_handler(httpd, uri_slots[api_routes[i].slot],
-                                     api_routes[i].method);
+        char uri[API_URI_MAX];
+        api_route_uri(uri, i);
+        httpd_unregister_uri_handler(httpd, uri, api_routes[i].method);
     }
 
     g_wifi_cfg->http_handlers_registered = false;
-    ESP_LOGI(TAG, "API handlers unregistered");
+    ESP_LOGD(TAG, "API handlers unregistered");
     return ESP_OK;
 }
 
@@ -1209,7 +1100,7 @@ esp_err_t wifi_cfg_http_register_provisioning_handlers(void)
 #endif
 
     g_wifi_cfg->provisioning_handlers_registered = true;
-    ESP_LOGI(TAG, "Provisioning handlers registered");
+    ESP_LOGD(TAG, "Provisioning handlers registered");
     return ESP_OK;
 }
 
@@ -1238,7 +1129,7 @@ esp_err_t wifi_cfg_http_unregister_provisioning_handlers(void)
 #endif
 
     g_wifi_cfg->provisioning_handlers_registered = false;
-    ESP_LOGI(TAG, "Provisioning handlers unregistered");
+    ESP_LOGD(TAG, "Provisioning handlers unregistered");
     return ESP_OK;
 }
 
@@ -1277,14 +1168,6 @@ esp_err_t wifi_cfg_stop_http(void)
     // Refuse if provisioning is active
     if (g_wifi_cfg->provisioning_active) {
         ESP_LOGW(TAG, "Cannot stop HTTP while provisioning is active");
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    // Refuse if reconnect constraint applies: AP may need to restart
-    if (g_wifi_cfg->config.enable_ap &&
-        g_wifi_cfg->config.on_reconnect_exhausted == WIFI_ON_RECONNECT_EXHAUSTED_PROVISION &&
-        g_wifi_cfg->config.max_reconnect_attempts > 0) {
-        ESP_LOGW(TAG, "Cannot stop HTTP: reconnect constraint requires server for AP restart");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -1345,7 +1228,7 @@ esp_err_t wifi_cfg_http_init(void)
         g_wifi_cfg->httpd_owned = false;
     }
 
-    ESP_LOGI(TAG, "HTTP server ready (handlers deferred)");
+    ESP_LOGD(TAG, "HTTP server ready (handlers deferred)");
     return ESP_OK;
 }
 
@@ -1356,7 +1239,7 @@ esp_err_t wifi_cfg_http_unregister_handlers(void)
     wifi_cfg_http_unregister_provisioning_handlers();
     wifi_cfg_http_unregister_api_handlers();
 
-    ESP_LOGI(TAG, "All HTTP handlers unregistered");
+    ESP_LOGD(TAG, "All HTTP handlers unregistered");
     return ESP_OK;
 }
 
@@ -1372,7 +1255,7 @@ esp_err_t wifi_cfg_http_deinit(void)
             httpd_stop(g_wifi_cfg->httpd);
             g_wifi_cfg->httpd = NULL;
             g_wifi_cfg->httpd_owned = false;
-            ESP_LOGI(TAG, "Owned HTTP server stopped");
+            ESP_LOGD(TAG, "Owned HTTP server stopped");
         }
     }
 

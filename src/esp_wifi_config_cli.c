@@ -17,6 +17,14 @@ static const char *TAG = "wifi_cfg_cli";
 // Command Handlers
 // =============================================================================
 
+// arg_parse() into a command's argtable, printing any errors. False on failure.
+static bool cmd_parse(int argc, char **argv, void *argtable, struct arg_end *end)
+{
+    if (arg_parse(argc, argv, (void **)argtable) == 0) return true;
+    arg_print_errors(stderr, end, argv[0]);
+    return false;
+}
+
 static int cmd_wifi_status(int argc, char **argv)
 {
     wifi_status_t status;
@@ -103,11 +111,7 @@ static struct {
 
 static int cmd_wifi_add(int argc, char **argv)
 {
-    int nerrors = arg_parse(argc, argv, (void **)&wifi_add_args);
-    if (nerrors != 0) {
-        arg_print_errors(stderr, wifi_add_args.end, argv[0]);
-        return 1;
-    }
+    if (!cmd_parse(argc, argv, &wifi_add_args, wifi_add_args.end)) return 1;
 
     wifi_network_t net = {0};
     strncpy(net.ssid, wifi_add_args.ssid->sval[0], sizeof(net.ssid) - 1);
@@ -138,11 +142,7 @@ static struct {
 
 static int cmd_wifi_del(int argc, char **argv)
 {
-    int nerrors = arg_parse(argc, argv, (void **)&wifi_del_args);
-    if (nerrors != 0) {
-        arg_print_errors(stderr, wifi_del_args.end, argv[0]);
-        return 1;
-    }
+    if (!cmd_parse(argc, argv, &wifi_del_args, wifi_del_args.end)) return 1;
 
     esp_err_t ret = wifi_cfg_remove_network(wifi_del_args.ssid->sval[0]);
     if (ret == ESP_ERR_NOT_FOUND) {
@@ -166,11 +166,7 @@ static struct {
 
 static int cmd_wifi_connect(int argc, char **argv)
 {
-    int nerrors = arg_parse(argc, argv, (void **)&wifi_connect_args);
-    if (nerrors != 0) {
-        arg_print_errors(stderr, wifi_connect_args.end, argv[0]);
-        return 1;
-    }
+    if (!cmd_parse(argc, argv, &wifi_connect_args, wifi_connect_args.end)) return 1;
 
     const char *ssid = wifi_connect_args.ssid->count > 0 ? wifi_connect_args.ssid->sval[0] : NULL;
     esp_err_t ret = wifi_cfg_connect(ssid);
@@ -227,11 +223,7 @@ static struct {
 
 static int cmd_wifi_var_get(int argc, char **argv)
 {
-    int nerrors = arg_parse(argc, argv, (void **)&wifi_var_get_args);
-    if (nerrors != 0) {
-        arg_print_errors(stderr, wifi_var_get_args.end, argv[0]);
-        return 1;
-    }
+    if (!cmd_parse(argc, argv, &wifi_var_get_args, wifi_var_get_args.end)) return 1;
 
     char value[128];
     esp_err_t ret = wifi_cfg_get_var(wifi_var_get_args.key->sval[0], value, sizeof(value));
@@ -257,11 +249,7 @@ static struct {
 
 static int cmd_wifi_var_set(int argc, char **argv)
 {
-    int nerrors = arg_parse(argc, argv, (void **)&wifi_var_set_args);
-    if (nerrors != 0) {
-        arg_print_errors(stderr, wifi_var_set_args.end, argv[0]);
-        return 1;
-    }
+    if (!cmd_parse(argc, argv, &wifi_var_set_args, wifi_var_set_args.end)) return 1;
 
     esp_err_t ret = wifi_cfg_set_var(wifi_var_set_args.key->sval[0],
                                           wifi_var_set_args.value->sval[0]);
@@ -367,7 +355,7 @@ static const esp_console_cmd_t s_cmds[] = {
 
 esp_err_t wifi_cfg_cli_init(void)
 {
-    ESP_LOGI(TAG, "Registering CLI commands");
+    ESP_LOGD(TAG, "Registering CLI commands");
 
     /*
      * Argtables first, registration second.

@@ -17,6 +17,7 @@
 
 #include "esp_wifi_config_ble_int.h"
 #include "esp_wifi_config_improv.h"
+#include "esp_wifi_config_log.h"
 #include "esp_log.h"
 #include "esp_idf_version.h"
 #include "esp_bt.h"
@@ -166,8 +167,14 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
                 };
                 ble_gap_update_params(s_conn_handle, &conn_params);
 
-                extern void wifi_cfg_improv_ble_on_connect_nimble(uint16_t conn_handle);
-                wifi_cfg_improv_ble_on_connect_nimble(s_conn_handle);
+                // Do NOT send unsolicited notifications here.  On first connect
+                // Chrome hasn't discovered services yet so it ignores them.  But
+                // on reconnect Chrome has cached handle→characteristic mappings,
+                // and receiving notifications before startNotifications() is called
+                // confuses Chrome's Web Bluetooth state machine, causing the
+                // subsequent readValue() calls to hang until the supervision
+                // timeout fires.  The Improv SDK reads the initial state explicitly
+                // after subscribing — no push needed.
             } else {
                 ESP_LOGE(TAG, "Connection failed, status %d", event->connect.status);
                 start_advertising();
@@ -178,8 +185,6 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             ESP_LOGI(TAG, "BLE client disconnected, reason %d (0x%03x)",
                      event->disconnect.reason, event->disconnect.reason);
-            extern void wifi_cfg_improv_ble_on_disconnect_nimble(void);
-            wifi_cfg_improv_ble_on_disconnect_nimble();
 
             if (s_advertising_desired) {
                 start_advertising();
@@ -195,35 +200,11 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
             break;
 
         case BLE_GAP_EVENT_MTU:
-            ESP_LOGI(TAG, "MTU changed to %d", event->mtu.value);
+            ESP_LOGD(TAG, "MTU changed to %d", event->mtu.value);
             break;
-
-        case BLE_GAP_EVENT_ENC_CHANGE:
-            ESP_LOGI(TAG, "Encryption change, status=%d", event->enc_change.status);
-            if (event->enc_change.status != 0) {
-                struct ble_gap_conn_desc desc;
-                if (ble_gap_conn_find(event->enc_change.conn_handle, &desc) == 0) {
-                    ble_store_util_delete_peer(&desc.peer_id_addr);
-                }
-            }
-            break;
-
-        case BLE_GAP_EVENT_REPEAT_PAIRING: {
-            struct ble_gap_conn_desc desc;
-            ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc);
-            ble_store_util_delete_peer(&desc.peer_id_addr);
-            return BLE_GAP_REPEAT_PAIRING_RETRY;
-        }
 
         case BLE_GAP_EVENT_CONN_UPDATE:
             ESP_LOGD(TAG, "Conn params update, status=%d", event->conn_update.status);
-            break;
-
-        case BLE_GAP_EVENT_PASSKEY_ACTION:
-            if (event->passkey.params.action == BLE_SM_IOACT_NONE) {
-                struct ble_sm_io pk = { .action = BLE_SM_IOACT_NONE };
-                ble_sm_inject_io(event->passkey.conn_handle, &pk);
-            }
             break;
 
         case BLE_GAP_EVENT_NOTIFY_TX:
@@ -241,12 +222,14 @@ static int gap_event_handler(struct ble_gap_event *event, void *arg)
         case BLE_GAP_EVENT_LINK_ESTAB:
             ESP_LOGD(TAG, "Link established");
             break;
-
-        case BLE_GAP_EVENT_PARING_COMPLETE:
-            ESP_LOGI(TAG, "Pairing complete, status=%d",
-                     event->pairing_complete.status);
-            break;
 #endif
+
+        // No pairing/encryption cases: init sets NO_IO with no bonding, MITM
+        // or SC, so a client that pairs gets Just Works without the app's
+        // help, there is no bond to repeat or delete, and NimBLE never raises
+        // PASSKEY_ACTION for BLE_SM_IOACT_NONE. Keeping ble_sm_inject_io()
+        // out also lets this build with CONFIG_BT_NIMBLE_SECURITY_ENABLE=n,
+        // where it is a macro whose bare result fails -Werror=unused-value.
 
         default:
             ESP_LOGD(TAG, "Unhandled GAP event: %d", event->type);
@@ -290,6 +273,11 @@ static void nimble_host_task(void *param)
 // =============================================================================
 // Backend Interface Implementation
 // =============================================================================
+
+uint16_t wifi_cfg_ble_nimble_conn_handle(void)
+{
+    return s_conn_handle;
+}
 
 /** True if the BLE host stack is already running (app-owned, "service-only" mode). */
 static bool wifi_cfg_ble_backend_is_stack_running(void)
@@ -355,7 +343,7 @@ esp_err_t wifi_cfg_ble_backend_init(const char *device_name)
         ESP_LOGE(TAG, "Improv ble_gatts_add_svcs failed, rc=%d", rc);
         return ESP_FAIL;
     }
-    ESP_LOGI(TAG, "Improv BLE GATT service registered");
+    ESP_LOGD(TAG, "Improv BLE GATT service registered");
 
     if (!s_ble_stack_owned) {
         int start_rc = ble_gatts_start();

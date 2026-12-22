@@ -106,10 +106,10 @@ enabled provisioning methods by itself.
 | `WIFI_PROV_ON_FAILURE` | 0 | Start provisioning when no networks are saved or all saved networks fail to connect. **The default**, supplied by `WIFI_CFG_DEFAULTS`. |
 | `WIFI_PROV_WHEN_UNPROVISIONED` | 1 | Start provisioning only if no networks exist in NVS |
 | `WIFI_PROV_MANUAL` | 2 | Never auto-start provisioning; the application calls `wifi_cfg_start_provisioning()` explicitly |
-| `WIFI_PROV_ALWAYS` | 3 | **Disabled** — currently treated as `WIFI_PROV_MANUAL` at boot. See note below. |
+| `WIFI_PROV_ALWAYS` | 3 | **Deprecated, does nothing** — `wifi_cfg_init()` replaces it with `WIFI_PROV_MANUAL`. See note below. |
 
-:::caution `WIFI_PROV_ALWAYS` is disabled
-Starting provisioning eventually calls `wifi_prov_mgr_start_provisioning()`, which calls `nimble_port_init()`. If the application has already initialised the BLE stack, that call fails — so the always-on path is bypassed (with a warning log) and treated as `WIFI_PROV_MANUAL`. May be re-enabled when the library has its own BLE provisioning path independent of Espressif's `wifi_provisioning` component.
+:::caution `WIFI_PROV_ALWAYS` is deprecated
+Starting provisioning eventually calls `wifi_prov_mgr_start_provisioning()`, which calls `nimble_port_init()`. If the application has already initialised the BLE stack, that call fails — so the always-on path was never enabled. The enumerator is marked deprecated (naming it gives a compiler warning) and will be removed in 0.6.0; `wifi_cfg_init()` logs a warning and replaces it with `WIFI_PROV_MANUAL`. Use `WIFI_PROV_MANUAL` instead. To keep provisioning available while connected, call `wifi_cfg_start_provisioning()` after `wifi_cfg_init()`: it runs once the boot connection attempt finishes, and starting BLE network provisioning drops the station connection once (auto-reconnect re-joins).
 :::
 
 #### Choosing a mode
@@ -190,10 +190,10 @@ After a post-connect disconnect, the library retries up to `max_reconnect_attemp
 | `on_reconnect_exhausted` | Value | Behavior |
 |---|---|---|
 | `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` | 0 | Reboot the device via `esp_restart()`. **The default**, supplied by `WIFI_CFG_DEFAULTS`. |
-| `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` | 1 | **Disabled** — currently treated as "continue retrying indefinitely" (equivalent to `max_reconnect_attempts = 0`). See note below. |
+| `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` | 1 | **Deprecated, does nothing** — `wifi_cfg_init()` replaces it with `max_reconnect_attempts = 0` (retry indefinitely). See note below. |
 
-:::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is disabled
-The re-enter-provisioning path called `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails when the application owns the BLE stack. The library logs a warning and falls through to normal exponential-backoff retry instead. Use `WIFI_ON_RECONNECT_EXHAUSTED_RESTART` or leave `max_reconnect_attempts = 0` for indefinite retry.
+:::caution `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` is deprecated
+The re-enter-provisioning path would call `wifi_prov_mgr_start_provisioning()` → `nimble_port_init()`, which fails when the application owns the BLE stack, so it was never enabled. The enumerator is marked deprecated and will be removed in 0.6.0; `wifi_cfg_init()` logs a warning and sets `max_reconnect_attempts = 0` instead, so the device keeps retrying with normal exponential backoff. Use `WIFI_ON_RECONNECT_EXHAUSTED_RESTART`, or leave `max_reconnect_attempts = 0` for indefinite retry.
 :::
 
 #### Reboot after BLE provisioning
