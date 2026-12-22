@@ -1,7 +1,7 @@
 # Migration Guide
 
 This document tracks breaking changes that affect downstream firmware
-using `esp_wifi_config`. The first section covers the unreleased changes
+using `esp_wifi_config`. The first section covers 0.5.1
 (two no-op enum values and the NVS auth override deprecated, quieter
 logs, a gzipped fallback page); then Improv's redirect URL becoming opt-in (0.5.0);
 then the Web UI source becoming a Kconfig choice; then the `esp_bus` dependency removed, `WIFI_CFG_DEFAULTS`, and the enum
@@ -16,7 +16,7 @@ longer exist. See "The `esp_bus` dependency is gone" for the current
 
 ---
 
-## Unreleased — deprecated no-op enums and NVS auth override, quieter logs, gzipped fallback page
+## 0.5.1 — deprecated no-op enums and NVS auth override, quieter logs, gzipped fallback page
 
 Most of this release is internal: no public function or type is removed, and
 only the items below can need action.
@@ -498,7 +498,7 @@ The library's own surfaces are safe: the built-in
 existing BLE provisioning clients are unaffected. Nothing in the library
 persists either enum to NVS.
 
-Both `[DISABLED]` values (now deprecated; see the Unreleased section)
+Both `[DISABLED]` values (now deprecated; see the 0.5.1 section)
 still behave as they did in 0.1.0
 (`WIFI_PROV_ALWAYS` → like `WIFI_PROV_MANUAL`;
 `WIFI_ON_RECONNECT_EXHAUSTED_PROVISION` → retry indefinitely), and
@@ -783,7 +783,7 @@ If the application has already initialised the BLE stack — either
 before `wifi_cfg_init()` runs or as part of its own runtime — that call
 fails and the device ends up unable to re-enter provisioning. The
 disabled paths were kept behind `#if 0` in `src/esp_wifi_config.c` until
-the two values were deprecated after 0.5.0 (see the Unreleased section
+the two values were deprecated in 0.5.1 (see the 0.5.1 section
 above), which removed those `#if 0` paths (the values themselves remain,
 deprecated, until 0.6.0); git history has them should the library grow
 its own BLE provisioning transport that doesn't depend on Espressif's
